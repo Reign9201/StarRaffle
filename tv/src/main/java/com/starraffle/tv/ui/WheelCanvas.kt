@@ -133,6 +133,30 @@ fun RaffleWheelCanvas(
                 },
         )
 
+        // 2.5 立体玻璃高光与顶部舞台聚光灯（增强盘面材质层次感，静态极低开销）
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val wheelR = size.minDimension * 0.48f * (1f - 0.072f)
+            // 左上到右下的柔和镜面光泽
+            drawCircle(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0x28FFFFFF), Color.Transparent, Color(0x240A0620)),
+                    start = Offset(cx - wheelR, cy - wheelR),
+                    end = Offset(cx + wheelR, cy + wheelR),
+                ),
+                radius = wheelR,
+                center = Offset(cx, cy),
+            )
+            // 内槽精致金属高光细环
+            drawCircle(
+                color = Color(0x55FFF5D6),
+                radius = wheelR,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.5.dp.toPx()),
+            )
+        }
+
         // 3. 停稳后中奖扇区高光闪烁层（仅停稳 0.5 秒期间绘制）
         if (winSliceIndex >= 0 && winFlashOn) {
             val count = prizes.size.coerceAtLeast(1)

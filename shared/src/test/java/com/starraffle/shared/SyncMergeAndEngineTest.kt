@@ -44,7 +44,7 @@ class SyncMergeAndEngineTest {
 
         // 电视离线抽了 1 次，中了 0.5 元
         val tvSpin = ChanceEvent("ev_spin_1", -1, RaffleEngine.REASON_SPIN, "tv_1", 2000L)
-        val tvWin = WinRecord("win_new", "p05", "奖励 0.5 元", "0.5 元", "🪙", 50, PrizeTier.NORMAL, "tv_1", 2000L)
+        val tvWin = WinRecord("win_new", "p05", "奖励 0.5 元", "0.5 元", "💴", 50, PrizeTier.NORMAL, "tv_1", 2000L)
         val tvState = RaffleState(
             config = RaffleConfig(updatedAt = 100L),
             chanceEvents = listOf(baseDaily, tvSpin),

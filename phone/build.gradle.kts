@@ -65,5 +65,10 @@ dependencies {
     implementation(libs.lifecycleCompose)
     implementation(libs.lifecycleRuntimeKtx)
     implementation(libs.coreKtx)
+    implementation(libs.zxingCore)
+    implementation(libs.cameraCore)
+    implementation(libs.cameraCamera2)
+    implementation(libs.cameraLifecycle)
+    implementation(libs.cameraView)
     debugImplementation(libs.composeUiTooling)
 }

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
@@ -111,6 +112,7 @@ import java.util.Locale
 fun PhoneApp(controller: PhoneController) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var showTvSheet by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(controller.statusBanner) {
@@ -122,6 +124,17 @@ fun PhoneApp(controller: PhoneController) {
             PhonePinLockScreen(
                 isDefaultPin = controller.raffleState.config.parentPin == RaffleConfig.DEFAULT_PARENT_PIN,
                 onVerify = controller::verifyPin,
+            )
+            return@PhoneTheme
+        }
+
+        if (showQrScanner) {
+            QrScannerScreen(
+                onClose = { showQrScanner = false },
+                onScanned = { scanned ->
+                    showQrScanner = false
+                    controller.connectByQrUrl(scanned)
+                },
             )
             return@PhoneTheme
         }
@@ -143,6 +156,7 @@ fun PhoneApp(controller: PhoneController) {
                     pairedName = controller.pairedTv?.name,
                     discoveredCount = controller.discoveredTvs.size,
                     onClickTvPill = { showTvSheet = true },
+                    onClickScan = { showQrScanner = true },
                     onClickSync = {
                         controller.syncWithTvNow(silent = false)
                         controller.syncWebDav(showToast = true)
@@ -185,6 +199,10 @@ fun PhoneApp(controller: PhoneController) {
             ) {
                 TvConnectionSheetContent(
                     controller = controller,
+                    onOpenScanner = {
+                        showTvSheet = false
+                        showQrScanner = true
+                    },
                     onDismiss = { showTvSheet = false },
                 )
             }
@@ -199,6 +217,7 @@ private fun TopModernHeader(
     pairedName: String?,
     discoveredCount: Int,
     onClickTvPill: () -> Unit,
+    onClickScan: () -> Unit,
     onClickSync: () -> Unit,
 ) {
     Row(
@@ -248,6 +267,19 @@ private fun TopModernHeader(
                 )
                 Text(pillLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PhoneColors.Ink)
                 Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = PhoneColors.InkFaint, modifier = Modifier.size(16.dp))
+            }
+
+            // 快捷摄像头扫码按钮
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(1.dp, PhoneColors.CardBorder, CircleShape)
+                    .clickable(onClick = onClickScan),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.QrCodeScanner, contentDescription = "扫码连接", tint = PhoneColors.Ink, modifier = Modifier.size(18.dp))
             }
 
             // 同步按钮
@@ -1365,7 +1397,11 @@ private fun SettingsTab(controller: PhoneController) {
 
 // ── 电视连接底部面板 ──────────────────────────────────────────────────────────
 @Composable
-private fun TvConnectionSheetContent(controller: PhoneController, onDismiss: () -> Unit) {
+private fun TvConnectionSheetContent(
+    controller: PhoneController,
+    onOpenScanner: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     var qrInput by remember { mutableStateOf("") }
     Column(
         modifier = Modifier
@@ -1389,10 +1425,26 @@ private fun TvConnectionSheetContent(controller: PhoneController, onDismiss: () 
                 val sub = if (controller.pairedTv != null && controller.tvOnline) {
                     "已连接 ${controller.pairedTv!!.name}"
                 } else {
-                    "同一 Wi-Fi 下打开电视端会自动发现"
+                    "同一 Wi-Fi 下自动发现，或直接扫码配对"
                 }
                 Text(sub, fontSize = 12.sp, color = PhoneColors.InkSecondary)
             }
+        }
+
+        // 一键摄像头扫码主按钮
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFFFF6B8B), PhoneColors.Coral)))
+                .clickable(onClick = onOpenScanner),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("扫电视二维码连接", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
         }
 
         if (controller.discoveredTvs.isNotEmpty()) {

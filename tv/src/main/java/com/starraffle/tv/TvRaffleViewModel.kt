@@ -223,9 +223,15 @@ class TvRaffleController(
             delay(240)
             charging = true
             val start = System.currentTimeMillis()
+            var lastStep = -1
             while (charging) {
                 val p = ((System.currentTimeMillis() - start) / 1400f).coerceIn(0f, 1f)
                 chargeProgress = p
+                val step = (p * 5f).toInt()
+                if (step != lastStep) {
+                    lastStep = step
+                    sound.playChargeStep(p)
+                }
                 delay(16)
             }
         }
@@ -318,51 +324,89 @@ class TvRaffleController(
         val delta = extraTurns * 360f + ((targetMod - currentMod + 360f) % 360f)
 
         val startAngle = wheelAngleDeg
-        val durationMs = 4800L + (power * 900L).toLong()
+        val pullBackDeg = 9f
+        val overshootDeg = 2.6f
+        val pullBackMs = 170L
+        val mainSpinMs = 4650L + (power * 850L).toLong()
+        val settleMs = 360L
         pendingRevealRecordId = commit.record?.id
         spinning = true
         winSliceIndex = -1
         winFlashOn = false
+        sound.playSpinStart()
 
         scope.launch(AndroidUiDispatcher.Main) {
             var t0 = 0L
+            var lastFrameNs = 0L
             var lastPeg = floor((startAngle + sweep / 2f) / sweep).toInt()
             var lastBulbMs = 0L
+            var pointerAngle = 0f
+            var pointerVel = 0f
 
             while (true) {
                 val frameNow = withFrameNanos { it }
-                if (t0 == 0L) t0 = frameNow
+                if (t0 == 0L) {
+                    t0 = frameNow
+                    lastFrameNs = frameNow
+                }
+                val dt = ((frameNow - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.033f)
+                lastFrameNs = frameNow
                 val elapsedMs = (frameNow - t0) / 1_000_000L
-                val t = (elapsedMs.toFloat() / durationMs).coerceIn(0f, 1f)
-                val ease = 1f - (1f - t).toDouble().pow(4.4).toFloat()
-                wheelAngleDeg = startAngle + delta * ease
 
-                val curPeg = floor((wheelAngleDeg + sweep / 2f) / sweep).toInt()
-                if (curPeg != lastPeg) {
-                    lastPeg = curPeg
-                    val speedRatio = (1f - t).coerceIn(0f, 1f)
-                    pointerBounceDeg = 18f + speedRatio * 14f
-                    sound.playTick(speedRatio)
-                } else if (pointerBounceDeg > 0.2f) {
-                    pointerBounceDeg *= 0.82f
-                } else {
-                    pointerBounceDeg = 0f
+                val speedRatio: Float
+                when {
+                    // 阶段 1：实体感反向蓄力回拉（Anticipation）
+                    elapsedMs < pullBackMs -> {
+                        val p = elapsedMs.toFloat() / pullBackMs
+                        val backEase = kotlin.math.sin(p * Math.PI * 0.5).toFloat()
+                        wheelAngleDeg = startAngle - pullBackDeg * backEase
+                        speedRatio = 0.25f
+                    }
+                    // 阶段 2：爆发加速 + 长尾惯性滑行至微过冲点
+                    elapsedMs < pullBackMs + mainSpinMs -> {
+                        val t = ((elapsedMs - pullBackMs).toFloat() / mainSpinMs).coerceIn(0f, 1f)
+                        val ease = 1f - (1f - t).toDouble().pow(4.6).toFloat()
+                        wheelAngleDeg = (startAngle - pullBackDeg) + (delta + pullBackDeg + overshootDeg) * ease
+                        speedRatio = (1f - t).toDouble().pow(2.2).toFloat().coerceIn(0f, 1f)
+                    }
+                    // 阶段 3：末端弹簧微回正停稳（Overshoot Settle）
+                    elapsedMs < pullBackMs + mainSpinMs + settleMs -> {
+                        val s = ((elapsedMs - pullBackMs - mainSpinMs).toFloat() / settleMs).coerceIn(0f, 1f)
+                        val settleEase = 1f - (1f - s) * (1f - s)
+                        wheelAngleDeg = startAngle + delta + overshootDeg * (1f - settleEase)
+                        speedRatio = 0f
+                    }
+                    else -> {
+                        wheelAngleDeg = startAngle + delta
+                        break
+                    }
                 }
 
-                val bulbInterval = (75 + (t * 140).toLong())
+                // 二阶物理阻尼弹簧指针：铆钉拨过给真实角速度冲量，自然弹回轻颤
+                val curPeg = floor((wheelAngleDeg + sweep / 2f) / sweep).toInt()
+                if (curPeg != lastPeg && elapsedMs >= pullBackMs && elapsedMs < pullBackMs + mainSpinMs) {
+                    lastPeg = curPeg
+                    pointerAngle = (pointerAngle + 15f + speedRatio * 12f).coerceAtMost(34f)
+                    pointerVel = 120f + speedRatio * 180f
+                    sound.playTick(speedRatio)
+                }
+                val springAccel = -290f * pointerAngle - 19f * pointerVel
+                pointerVel += springAccel * dt
+                pointerAngle = (pointerAngle + pointerVel * dt).coerceIn(-6f, 36f)
+                pointerBounceDeg = pointerAngle
+
+                val bulbInterval = (60 + ((1f - speedRatio) * 155).toLong())
                 if (elapsedMs - lastBulbMs >= bulbInterval) {
                     lastBulbMs = elapsedMs
                     bulbPhase = (bulbPhase + 1) % 24
                 }
-
-                if (t >= 1f) break
             }
 
             pointerBounceDeg = 0f
             winSliceIndex = commit.prizeIndex
-            repeat(5) { step ->
+            repeat(6) { step ->
                 winFlashOn = step % 2 == 0
-                delay(120)
+                delay(110)
             }
             winFlashOn = false
             winSliceIndex = -1

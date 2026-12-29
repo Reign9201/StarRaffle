@@ -62,6 +62,7 @@ fun WinCelebrationOverlay(controller: TvRaffleController) {
             .background(Color(0xD6080A18)),
         contentAlignment = Alignment.Center,
     ) {
+        CelebrationSunburst(isBig = isBig)
         ConfettiCanvas(isBig = isBig)
 
         Column(
@@ -140,6 +141,43 @@ private data class ConfettiPiece(
     val color: Color,
     val rotSpeed: Float,
 )
+
+@Composable
+private fun CelebrationSunburst(isBig: Boolean) {
+    var deg by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        val start = System.currentTimeMillis()
+        while (true) {
+            deg = System.currentTimeMillis() - start
+            delay(16)
+        }
+    }
+    val angle = (deg * 0.018f) % 360f
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val radius = size.maxDimension * 0.52f
+        val rayColor = if (isBig) Color(0x28FFD65A) else Color(0x18FFC845)
+        rotate(degrees = angle, pivot = Offset(cx, cy)) {
+            val rayCount = 12
+            val sweep = 360f / rayCount
+            for (i in 0 until rayCount) {
+                drawArc(
+                    brush = Brush.radialGradient(
+                        colors = listOf(rayColor, Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = radius,
+                    ),
+                    startAngle = i * sweep,
+                    sweepAngle = sweep * 0.42f,
+                    useCenter = true,
+                    topLeft = Offset(cx - radius, cy - radius),
+                    size = Size(radius * 2f, radius * 2f),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun ConfettiCanvas(isBig: Boolean) {

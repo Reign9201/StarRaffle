@@ -8,6 +8,7 @@ coroutines = "1.11.0"
 okhttp = "5.4.0"
 nanohttpd = "2.3.1"
 zxing = "3.5.3"
+camerax = "1.4.2"
 desugarJdkLibs = "2.0.4"
 junit = "4.13.2"
 orgJson = "20240303"
@@ -35,6 +36,10 @@ coroutinesAndroid = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 nanohttpd = { module = "org.nanohttpd:nanohttpd", version.ref = "nanohttpd" }
 zxingCore = { module = "com.google.zxing:core", version.ref = "zxing" }
+cameraCore = { module = "androidx.camera:camera-core", version.ref = "camerax" }
+cameraCamera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+cameraLifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+cameraView = { module = "androidx.camera:camera-view", version.ref = "camerax" }
 desugarJdkLibs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugarJdkLibs" }
 junit = { module = "junit:junit", version.ref = "junit" }
 orgJson = { module = "org.json:json", version.ref = "orgJson" }

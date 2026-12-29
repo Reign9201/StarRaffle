@@ -100,17 +100,23 @@ object RaffleJson {
         .put("freeSpin", p.freeSpin)
         .put("enabled", p.enabled)
 
-    fun decodePrize(json: JSONObject): PrizeItem = PrizeItem(
-        id = json.optString("id").ifBlank { "custom_${System.nanoTime()}" },
-        name = json.optString("name", "神秘奖励"),
-        shortName = json.optString("shortName").ifBlank { json.optString("name", "奖励").take(5) },
-        icon = json.optString("icon", "🎁"),
-        weight = json.optInt("weight", 50).coerceIn(1, 1000),
-        moneyCents = json.optInt("moneyCents", 0).coerceAtLeast(0),
-        tier = PrizeTier.fromName(json.optString("tier")),
-        freeSpin = json.optBoolean("freeSpin", false),
-        enabled = json.optBoolean("enabled", true),
-    )
+    fun decodePrize(json: JSONObject): PrizeItem {
+        val id = json.optString("id").ifBlank { "custom_${System.nanoTime()}" }
+        val rawIcon = json.optString("icon", "🎁")
+        // 兼容旧版本：部分安卓字体缺少 Unicode 13.0 的 🪙，自动迁移为通用的 💴
+        val icon = if (rawIcon == "🪙") "💴" else rawIcon
+        return PrizeItem(
+            id = id,
+            name = json.optString("name", "神秘奖励"),
+            shortName = json.optString("shortName").ifBlank { json.optString("name", "奖励").take(5) },
+            icon = icon,
+            weight = json.optInt("weight", 50).coerceIn(1, 1000),
+            moneyCents = json.optInt("moneyCents", 0).coerceAtLeast(0),
+            tier = PrizeTier.fromName(json.optString("tier")),
+            freeSpin = json.optBoolean("freeSpin", false),
+            enabled = json.optBoolean("enabled", true),
+        )
+    }
 
     fun encodeEvent(e: ChanceEvent): JSONObject = JSONObject()
         .put("id", e.id)

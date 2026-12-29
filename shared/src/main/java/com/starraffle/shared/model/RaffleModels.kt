@@ -110,7 +110,7 @@ object DefaultPrizes {
      */
     val list: List<PrizeItem> = listOf(
         PrizeItem(id = "kfc", name = "奖励肯德基一份", shortName = "肯德基", icon = "🍗", weight = 3, moneyCents = 0, tier = PrizeTier.SUPER),
-        PrizeItem(id = "p05", name = "奖励 0.5 元", shortName = "0.5 元", icon = "🪙", weight = 240, moneyCents = 50, tier = PrizeTier.NORMAL),
+        PrizeItem(id = "p05", name = "奖励 0.5 元", shortName = "0.5 元", icon = "💴", weight = 240, moneyCents = 50, tier = PrizeTier.NORMAL),
         PrizeItem(id = "tv10", name = "看电视 10 分钟", shortName = "电视10分", icon = "📺", weight = 170, moneyCents = 0, tier = PrizeTier.NORMAL),
         PrizeItem(id = "game30", name = "玩游戏 30 分钟", shortName = "游戏30分", icon = "🎮", weight = 9, moneyCents = 0, tier = PrizeTier.JACKPOT),
         PrizeItem(id = "p1", name = "奖励 1 元", shortName = "1 元", icon = "💰", weight = 190, moneyCents = 100, tier = PrizeTier.NORMAL),
