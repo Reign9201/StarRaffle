@@ -2,6 +2,8 @@ package com.starraffle.phone.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
@@ -78,6 +80,8 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.delay
 
 /**
  * 手机端离线摄像头扫码页（CameraX + ZXing）：
@@ -98,6 +102,16 @@ fun QrScannerScreen(
     }
     var torchOn by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var invalidHint by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(onBack = onClose)
+
+    LaunchedEffect(invalidHint) {
+        if (invalidHint != null) {
+            delay(2200)
+            invalidHint = null
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -121,6 +135,7 @@ fun QrScannerScreen(
                 lifecycleOwner = lifecycleOwner,
                 onCameraReady = { boundCamera = it },
                 onQrDecoded = onScanned,
+                onInvalidQr = { invalidHint = "这不是星星大转盘的电视二维码，请扫电视「家长设置」里的码" },
             )
             ScannerViewfinderOverlay()
         } else {
@@ -212,16 +227,17 @@ fun QrScannerScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 44.dp)
+                    .padding(bottom = 44.dp, start = 20.dp, end = 20.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0x9912152C))
+                    .background(if (invalidHint != null) Color(0xDD8C1D36) else Color(0x9912152C))
                     .padding(horizontal = 20.dp, vertical = 10.dp),
             ) {
                 Text(
-                    "打开电视「家长设置」，将右侧二维码放入框内",
+                    text = invalidHint ?: "打开电视「家长设置」，将右侧二维码放入框内",
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
@@ -233,11 +249,14 @@ private fun CameraPreviewAndAnalyzer(
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
     onCameraReady: (Camera) -> Unit,
     onQrDecoded: (String) -> Unit,
+    onInvalidQr: () -> Unit,
 ) {
     val context = LocalContext.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val handled = remember { AtomicBoolean(false) }
+    val disposed = remember { AtomicBoolean(false) }
+    val providerRef = remember { AtomicReference<ProcessCameraProvider?>(null) }
 
     val reader = remember {
         MultiFormatReader().apply {
@@ -252,7 +271,8 @@ private fun CameraPreviewAndAnalyzer(
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
+            disposed.set(true)
+            runCatching { providerRef.getAndSet(null)?.unbindAll() }
             analysisExecutor.shutdown()
         }
     }
@@ -265,7 +285,10 @@ private fun CameraPreviewAndAnalyzer(
             }
             val providerFuture = ProcessCameraProvider.getInstance(ctx)
             providerFuture.addListener({
+                if (disposed.get()) return@addListener
                 val provider = runCatching { providerFuture.get() }.getOrNull() ?: return@addListener
+                if (disposed.get()) return@addListener
+                providerRef.set(provider)
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
@@ -275,10 +298,20 @@ private fun CameraPreviewAndAnalyzer(
                     .also { useCase ->
                         useCase.setAnalyzer(analysisExecutor) { image ->
                             try {
-                                if (!handled.get()) {
+                                if (!handled.get() && !disposed.get()) {
                                     val text = decodeQrFromYuv(image, reader)
-                                    if (!text.isNullOrBlank() && handled.compareAndSet(false, true)) {
-                                        mainExecutor.execute { onQrDecoded(text) }
+                                    if (!text.isNullOrBlank()) {
+                                        if (isValidStarRaffleQr(text)) {
+                                            if (handled.compareAndSet(false, true)) {
+                                                mainExecutor.execute {
+                                                    if (!disposed.get()) onQrDecoded(text)
+                                                }
+                                            }
+                                        } else {
+                                            mainExecutor.execute {
+                                                if (!disposed.get()) onInvalidQr()
+                                            }
+                                        }
                                     }
                                 }
                             } finally {
@@ -300,6 +333,14 @@ private fun CameraPreviewAndAnalyzer(
             previewView
         },
     )
+}
+
+private fun isValidStarRaffleQr(raw: String): Boolean {
+    val uri = runCatching { Uri.parse(raw.trim()) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase()
+    return (scheme == "http" || scheme == "https") &&
+        !uri.host.isNullOrBlank() &&
+        !uri.getQueryParameter("t").isNullOrBlank()
 }
 
 private fun decodeQrFromYuv(image: ImageProxy, reader: MultiFormatReader): String? {

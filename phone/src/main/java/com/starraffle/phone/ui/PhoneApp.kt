@@ -33,6 +33,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -101,6 +103,7 @@ import com.starraffle.shared.model.PrizeItem
 import com.starraffle.shared.model.PrizeTier
 import com.starraffle.shared.model.RaffleConfig
 import com.starraffle.shared.model.WebDavAccount
+import com.starraffle.shared.model.WinRecord
 import com.starraffle.shared.model.formatYuan
 import com.starraffle.shared.update.formatFileSize
 import java.text.SimpleDateFormat
@@ -401,6 +404,9 @@ private fun QuickControlTab(controller: PhoneController) {
     val pending = state.winRecords.filter { !it.isRedeemed }
     val unsettledYuan = formatYuan(RaffleEngine.unsettledMoneyCents(state.winRecords))
     var praiseNote by remember { mutableStateOf("认真写完作业") }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var showRecordsCleanup by remember { mutableStateOf(false) }
+    var confirmingRedeem by remember { mutableStateOf<WinRecord?>(null) }
     val presets = listOf("认真写完作业", "主动收拾玩具", "早睡表现棒", "认真练字读书", "主动帮做家务")
 
     LazyColumn(
@@ -536,7 +542,7 @@ private fun QuickControlTab(controller: PhoneController) {
                         color = PhoneColors.InkSecondary,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { controller.clearChances() }
+                            .clickable { showClearConfirm = true }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
@@ -626,7 +632,21 @@ private fun QuickControlTab(controller: PhoneController) {
                 ) {
                     Text("待兑现奖励", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = PhoneColors.Ink)
                     if (pending.isNotEmpty()) {
-                        Text("${pending.size} 项待给孩子", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PhoneColors.Coral)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("${pending.size} 项", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PhoneColors.Coral)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(PhoneColors.FieldBg)
+                                    .clickable { showRecordsCleanup = true }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text("一键清理", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PhoneColors.InkSecondary)
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -661,15 +681,71 @@ private fun QuickControlTab(controller: PhoneController) {
                             RewardRowItem(
                                 icon = rec.icon,
                                 name = rec.prizeName,
-                                time = formatDateTime(rec.createdAt),
-                                redeemed = false,
-                                onRedeem = { controller.redeem(rec.id) },
+                                createdAt = rec.createdAt,
+                                redeemedAt = rec.redeemedAt,
+                                onRedeem = { confirmingRedeem = rec },
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("清空剩余抽奖机会？", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    "会把孩子当前剩余的抽奖次数清为 0（若开启了无限次模式也会一并关闭），操作会同步到客厅电视。",
+                    fontSize = 13.sp,
+                    color = PhoneColors.InkSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    controller.clearChances()
+                }) { Text("确认清零", fontWeight = FontWeight.Bold, color = PhoneColors.Coral) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showRecordsCleanup) {
+        RecordsCleanupDialog(
+            pendingCount = pending.size,
+            totalCount = state.winRecords.size,
+            onRedeemAll = {
+                showRecordsCleanup = false
+                controller.redeemAllPending()
+            },
+            onDeletePending = {
+                showRecordsCleanup = false
+                controller.deleteAllPendingRecords()
+            },
+            onClearAll = {
+                showRecordsCleanup = false
+                controller.clearAllWinRecords()
+            },
+            onDismiss = { showRecordsCleanup = false },
+        )
+    }
+
+    confirmingRedeem?.let { target ->
+        RedeemConfirmDialog(
+            record = target,
+            onConfirm = {
+                confirmingRedeem = null
+                controller.redeem(target.id)
+            },
+            onDismiss = { confirmingRedeem = null },
+        )
     }
 }
 
@@ -705,8 +781,13 @@ private fun LedgerTab(controller: PhoneController) {
         1 -> records.filter { it.isRedeemed }
         else -> records
     }
-    val unsettled = formatYuan(RaffleEngine.unsettledMoneyCents(records))
+    val unsettledCents = RaffleEngine.unsettledMoneyCents(records)
+    val unsettled = formatYuan(unsettledCents)
     val total = formatYuan(RaffleEngine.totalMoneyCents(records))
+    val pendingCount = records.count { !it.isRedeemed }
+    var showSettleConfirm by remember { mutableStateOf(false) }
+    var showCleanupDialog by remember { mutableStateOf(false) }
+    var confirmingRedeem by remember { mutableStateOf<WinRecord?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -745,7 +826,10 @@ private fun LedgerTab(controller: PhoneController) {
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
                             .background(PhoneColors.Gold)
-                            .clickable { controller.settleAllMoney() }
+                            .clickable {
+                                if (unsettledCents > 0) showSettleConfirm = true
+                                else controller.settleAllMoney()
+                            }
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                     ) {
                         Text("现金结账", color = Color(0xFF2B1800), fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
@@ -758,13 +842,41 @@ private fun LedgerTab(controller: PhoneController) {
         item {
             ModernSegmentedControl(
                 items = listOf(
-                    "待兑现 (${records.count { !it.isRedeemed }})",
+                    "待兑现 ($pendingCount)",
                     "已兑现 (${records.count { it.isRedeemed }})",
                     "全部 (${records.size})",
                 ),
                 selectedIndex = filter,
                 onSelect = { filter = it },
             )
+        }
+
+        if (records.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (pendingCount > 0) "共 $pendingCount 项待兑现" else "全部奖励已兑现",
+                        fontSize = 12.sp,
+                        color = PhoneColors.InkSecondary,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White)
+                            .border(1.dp, PhoneColors.CardBorder, RoundedCornerShape(999.dp))
+                            .clickable { showCleanupDialog = true }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text("批量清理", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PhoneColors.Coral)
+                    }
+                }
+            }
         }
 
         if (shown.isEmpty()) {
@@ -789,13 +901,183 @@ private fun LedgerTab(controller: PhoneController) {
                     RewardRowItem(
                         icon = rec.icon,
                         name = rec.prizeName,
-                        time = formatDateTime(rec.createdAt),
-                        redeemed = rec.isRedeemed,
-                        onRedeem = { controller.redeem(rec.id) },
+                        createdAt = rec.createdAt,
+                        redeemedAt = rec.redeemedAt,
+                        onRedeem = { confirmingRedeem = rec },
                     )
                 }
             }
         }
+    }
+
+    if (showSettleConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSettleConfirm = false },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("确认零花钱结账？", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    "将未结零花钱 ¥ $unsettled 全部标记为已结账并同步到电视，建议在把现金交给孩子后再确认。",
+                    fontSize = 13.sp,
+                    color = PhoneColors.InkSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSettleConfirm = false
+                    controller.settleAllMoney()
+                }) { Text("确认已结账", fontWeight = FontWeight.Bold, color = PhoneColors.Coral) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSettleConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showCleanupDialog) {
+        RecordsCleanupDialog(
+            pendingCount = pendingCount,
+            totalCount = records.size,
+            onRedeemAll = {
+                showCleanupDialog = false
+                controller.redeemAllPending()
+            },
+            onDeletePending = {
+                showCleanupDialog = false
+                controller.deleteAllPendingRecords()
+            },
+            onClearAll = {
+                showCleanupDialog = false
+                controller.clearAllWinRecords()
+            },
+            onDismiss = { showCleanupDialog = false },
+        )
+    }
+
+    confirmingRedeem?.let { target ->
+        RedeemConfirmDialog(
+            record = target,
+            onConfirm = {
+                confirmingRedeem = null
+                controller.redeem(target.id)
+            },
+            onDismiss = { confirmingRedeem = null },
+        )
+    }
+}
+
+@Composable
+private fun RedeemConfirmDialog(
+    record: WinRecord,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        shape = RoundedCornerShape(22.dp),
+        title = { Text("确认兑现这项奖励？", fontWeight = FontWeight.ExtraBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(PhoneColors.FieldBg)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(record.icon, fontSize = 24.sp)
+                    Column {
+                        Text(record.prizeName, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = PhoneColors.Ink)
+                        Text("中奖时间：${formatDateTime(record.createdAt)}", fontSize = 12.sp, color = PhoneColors.InkSecondary)
+                    }
+                }
+                Text("确认后将记录当前核销时间，并同步到客厅电视。", fontSize = 12.sp, color = PhoneColors.InkSecondary)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("确认已兑现", fontWeight = FontWeight.Bold, color = PhoneColors.Coral)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun RecordsCleanupDialog(
+    pendingCount: Int,
+    totalCount: Int,
+    onRedeemAll: () -> Unit,
+    onDeletePending: () -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        shape = RoundedCornerShape(22.dp),
+        title = { Text("批量清理中奖记录", fontWeight = FontWeight.ExtraBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (pendingCount > 0) {
+                    CleanupOptionCard(
+                        title = "全部标为已兑现（$pendingCount 项）",
+                        desc = "清掉待兑现提醒与未结零花钱，保留历史记录",
+                        accent = PhoneColors.Mint,
+                        bg = PhoneColors.MintSoft,
+                        onClick = onRedeemAll,
+                    )
+                    CleanupOptionCard(
+                        title = "删除全部待兑现（$pendingCount 项）",
+                        desc = "直接删掉未兑现的测试数据，保留已兑现记录，同步不复活",
+                        accent = PhoneColors.Indigo,
+                        bg = PhoneColors.IndigoSoft,
+                        onClick = onDeletePending,
+                    )
+                }
+                if (totalCount > 0) {
+                    CleanupOptionCard(
+                        title = "清空全部中奖记录（$totalCount 条）",
+                        desc = "彻底重置整个奖品账本与零花钱记录，同步到电视和云端不复活",
+                        accent = PhoneColors.Coral,
+                        bg = PhoneColors.CoralSoft,
+                        onClick = onClearAll,
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun CleanupOptionCard(
+    title: String,
+    desc: String,
+    accent: Color,
+    bg: Color,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(title, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = accent)
+        Text(desc, fontSize = 12.sp, color = PhoneColors.InkSecondary)
     }
 }
 
@@ -803,10 +1085,11 @@ private fun LedgerTab(controller: PhoneController) {
 private fun RewardRowItem(
     icon: String,
     name: String,
-    time: String,
-    redeemed: Boolean,
+    createdAt: Long,
+    redeemedAt: Long?,
     onRedeem: () -> Unit,
 ) {
+    val redeemed = redeemedAt != null
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -826,11 +1109,16 @@ private fun RewardRowItem(
             ) {
                 Text(icon, fontSize = 22.sp)
             }
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(name, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PhoneColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(time, fontSize = 12.sp, color = PhoneColors.InkSecondary)
+                Text("中奖 ${formatDateTime(createdAt)}", fontSize = 11.5.sp, color = PhoneColors.InkSecondary, maxLines = 1)
+                if (redeemedAt != null) {
+                    Text("核销 ${formatDateTime(redeemedAt)}", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = PhoneColors.Mint, maxLines = 1)
+                }
             }
         }
+
+        Spacer(Modifier.width(8.dp))
 
         if (redeemed) {
             Row(
@@ -868,6 +1156,7 @@ private fun SettingsTab(controller: PhoneController) {
     var editingPrize by remember { mutableStateOf<PrizeItem?>(null) }
     var showLibrarySheet by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
+    var showResetPrizesConfirm by remember { mutableStateOf(false) }
 
     val webDav = controller.webDavAccount
     var davUrl by remember(webDav) { mutableStateOf(webDav.url) }
@@ -897,14 +1186,25 @@ private fun SettingsTab(controller: PhoneController) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("点任意奖品展开调权重或改名", fontSize = 12.sp, color = PhoneColors.InkSecondary)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(PhoneColors.IndigoSoft)
-                            .clickable { showLibrarySheet = true }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text("+ 备选奖品库", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PhoneColors.Indigo)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(PhoneColors.FieldBg)
+                                .clickable { showResetPrizesConfirm = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text("恢复默认", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PhoneColors.InkSecondary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(PhoneColors.IndigoSoft)
+                                .clickable { showLibrarySheet = true }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("+ 备选奖品库", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PhoneColors.Indigo)
+                        }
                     }
                 }
             }
@@ -1153,6 +1453,38 @@ private fun SettingsTab(controller: PhoneController) {
                             }
                         }
                     }
+
+                    Spacer(Modifier.height(14.dp))
+                    Text("手机端自动锁定", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PhoneColors.Ink)
+                    Text("电视端始终需要 4 位密码；手机端默认离开 30 分钟后再锁", fontSize = 12.sp, color = PhoneColors.InkSecondary)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            0 to "不锁定",
+                            5 to "5分钟",
+                            30 to "30分钟",
+                            -1 to "每次离开",
+                        ).forEach { (minutes, label) ->
+                            val selectedPolicy = controller.phoneLockPolicyMinutes == minutes
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (selectedPolicy) PhoneColors.Indigo else PhoneColors.FieldBg)
+                                    .clickable { controller.setPhoneLockPolicy(minutes) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selectedPolicy) Color.White else PhoneColors.InkSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1224,25 +1556,29 @@ private fun SettingsTab(controller: PhoneController) {
                     Spacer(Modifier.height(12.dp))
                     val btnLabel = when (stage) {
                         PhoneUpdateStage.CHECKING -> "正在检查…"
-                        PhoneUpdateStage.DOWNLOADING -> "下载中 ${controller.updateProgress}%"
+                        PhoneUpdateStage.DOWNLOADING -> "暂停下载（${controller.updateProgress}% · 保留断点）"
                         PhoneUpdateStage.AVAILABLE -> "立即下载 v${rel?.versionName.orEmpty()} ${formatFileSize(rel?.size ?: 0L)}"
                         PhoneUpdateStage.READY -> "立即安装 v${rel?.versionName.orEmpty()}"
                         PhoneUpdateStage.NEED_PERMISSION -> "授权后继续安装"
                         PhoneUpdateStage.ERROR -> "重试检查 / 下载"
                         else -> "检查更新"
                     }
-                    val enabled = stage != PhoneUpdateStage.CHECKING && stage != PhoneUpdateStage.DOWNLOADING
+                    val enabled = stage != PhoneUpdateStage.CHECKING
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(
-                                if (rel != null) Brush.linearGradient(listOf(Color(0xFFFF6B8B), PhoneColors.Coral))
-                                else Brush.linearGradient(listOf(PhoneColors.HeroStart, PhoneColors.HeroEnd)),
+                                when {
+                                    stage == PhoneUpdateStage.DOWNLOADING -> Brush.linearGradient(listOf(Color(0xFF6B7280), Color(0xFF4B5563)))
+                                    rel != null -> Brush.linearGradient(listOf(Color(0xFFFF6B8B), PhoneColors.Coral))
+                                    else -> Brush.linearGradient(listOf(PhoneColors.HeroStart, PhoneColors.HeroEnd))
+                                },
                             )
                             .clickable(enabled = enabled) {
                                 when (stage) {
+                                    PhoneUpdateStage.DOWNLOADING -> controller.cancelUpdateDownload()
                                     PhoneUpdateStage.AVAILABLE -> controller.downloadAndInstallUpdate()
                                     PhoneUpdateStage.READY, PhoneUpdateStage.NEED_PERMISSION -> controller.installReadyUpdate()
                                     PhoneUpdateStage.ERROR -> if (rel != null) controller.downloadAndInstallUpdate() else controller.checkUpdate(true)
@@ -1265,11 +1601,11 @@ private fun SettingsTab(controller: PhoneController) {
                     Spacer(Modifier.height(6.dp))
                     Text("家里同一 Wi-Fi 默认已自动同步；如需出门在外同步或云备份，可填坚果云账号。", fontSize = 12.sp, color = PhoneColors.InkSecondary)
                     Spacer(Modifier.height(12.dp))
-                    ModernTextField(value = davUrl, onValueChange = { davUrl = it }, placeholder = "WebDAV 地址（默认坚果云）")
+                    ModernTextField(value = davUrl, onValueChange = { davUrl = it }, placeholder = "WebDAV 地址（默认坚果云）", keyboardType = KeyboardType.Uri)
                     Spacer(Modifier.height(8.dp))
-                    ModernTextField(value = davUser, onValueChange = { davUser = it }, placeholder = "账号（注册邮箱）")
+                    ModernTextField(value = davUser, onValueChange = { davUser = it }, placeholder = "账号（注册邮箱）", keyboardType = KeyboardType.Email)
                     Spacer(Modifier.height(8.dp))
-                    ModernTextField(value = davPass, onValueChange = { davPass = it }, placeholder = "应用密码", password = true)
+                    ModernTextField(value = davPass, onValueChange = { davPass = it }, placeholder = "应用密码", password = true, keyboardType = KeyboardType.Password)
                     Spacer(Modifier.height(14.dp))
                     Box(
                         modifier = Modifier
@@ -1335,12 +1671,14 @@ private fun SettingsTab(controller: PhoneController) {
                         onValueChange = { newPin = it.filter(Char::isDigit).take(4); pinErr = "" },
                         placeholder = "输入新的 4 位数字密码",
                         password = true,
+                        keyboardType = KeyboardType.NumberPassword,
                     )
                     ModernTextField(
                         value = confirmPin,
                         onValueChange = { confirmPin = it.filter(Char::isDigit).take(4); pinErr = "" },
                         placeholder = "再次确认 4 位数字密码",
                         password = true,
+                        keyboardType = KeyboardType.NumberPassword,
                     )
                     if (pinErr.isNotEmpty()) {
                         Text(pinErr, fontSize = 12.sp, color = PhoneColors.Coral, fontWeight = FontWeight.Bold)
@@ -1391,6 +1729,31 @@ private fun SettingsTab(controller: PhoneController) {
                 }
             },
             confirmButton = { TextButton(onClick = { showLibrarySheet = false }) { Text("完成") } },
+        )
+    }
+
+    if (showResetPrizesConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetPrizesConfirm = false },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("恢复默认奖品与概率？", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    "转盘将恢复为初始 12 格奖品和阶梯概率，已中奖的历史记录和零花钱余额不会被清除。",
+                    fontSize = 13.sp,
+                    color = PhoneColors.InkSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showResetPrizesConfirm = false
+                    controller.resetDefaultPrizes()
+                }) { Text("确认恢复", fontWeight = FontWeight.Bold, color = PhoneColors.Coral) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetPrizesConfirm = false }) { Text("取消") }
+            },
         )
     }
 }
@@ -1513,6 +1876,33 @@ private fun TvConnectionSheetContent(
             }
         }
 
+        if (controller.pairedTv != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "当前已配对：${controller.pairedTv!!.name} (${controller.pairedTv!!.host})",
+                    fontSize = 12.sp,
+                    color = PhoneColors.InkSecondary,
+                )
+                Text(
+                    text = "解除配对",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PhoneColors.Coral,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            controller.unpairTv()
+                            onDismiss()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+
         Spacer(Modifier.height(10.dp))
     }
 }
@@ -1574,6 +1964,7 @@ private fun ModernTextField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     password: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text,
 ) {
     Box(
         modifier = Modifier
@@ -1593,6 +1984,7 @@ private fun ModernTextField(
             singleLine = true,
             textStyle = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = PhoneColors.Ink),
             cursorBrush = SolidColor(PhoneColors.Coral),
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1701,11 +2093,12 @@ private fun PhonePinLockScreen(
 ) {
     var input by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf("") }
+    var errorNonce by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(errorMsg) {
-        if (errorMsg.isNotEmpty()) {
+    LaunchedEffect(errorNonce) {
+        if (errorNonce > 0) {
             kotlinx.coroutines.delay(320)
-            input = ""
+            if (errorMsg.isNotEmpty()) input = ""
         }
     }
 
@@ -1717,6 +2110,7 @@ private fun PhonePinLockScreen(
         if (next.length == 4) {
             if (!onVerify(next)) {
                 errorMsg = "密码不对，请重试"
+                errorNonce++
             }
         }
     }

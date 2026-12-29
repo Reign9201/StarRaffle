@@ -8,6 +8,7 @@ import com.starraffle.phone.net.DiscoveredTv
 import com.starraffle.phone.net.LanClient
 import com.starraffle.phone.net.PairedTv
 import com.starraffle.shared.engine.RaffleEngine
+import com.starraffle.shared.model.DefaultPrizes
 import com.starraffle.shared.model.LockMode
 import com.starraffle.shared.model.PrizeItem
 import com.starraffle.shared.model.RaffleState
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import java.io.File
 
 enum class PhoneUpdateStage { IDLE, CHECKING, UP_TO_DATE, AVAILABLE, DOWNLOADING, READY, NEED_PERMISSION, ERROR }
@@ -49,7 +51,10 @@ class PhoneController(
         private set
     var statusBanner by mutableStateOf<String?>(null)
         private set
-    var isLocked by mutableStateOf(true)
+    private val securityPrefs = context.applicationContext.getSharedPreferences("star_raffle_phone_security", Context.MODE_PRIVATE)
+    var phoneLockPolicyMinutes by mutableStateOf(securityPrefs.getInt(KEY_LOCK_POLICY, DEFAULT_LOCK_POLICY_MINUTES))
+        private set
+    var isLocked by mutableStateOf(computeInitialLocked(securityPrefs))
         private set
     private var backgroundedAt = 0L
 
@@ -69,6 +74,7 @@ class PhoneController(
 
     private var heartbeatJob: Job? = null
     private var bannerJob: Job? = null
+    private val tvSyncMutex = Mutex()
 
     init {
         scope.launch { store.state.collectLatest { raffleState = it } }
@@ -78,19 +84,35 @@ class PhoneController(
     }
 
     fun onStart() {
-        if (backgroundedAt > 0L && System.currentTimeMillis() - backgroundedAt > 30_000L) {
-            isLocked = true
+        val now = System.currentTimeMillis()
+        when (phoneLockPolicyMinutes) {
+            0 -> Unit // 不自动锁定；若家长手动点了「锁定」，保持锁定状态直到输密码
+            -1 -> if (backgroundedAt > 0L) isLocked = true
+            else -> {
+                val lastActive = securityPrefs.getLong(KEY_LAST_ACTIVE_AT, 0L)
+                if (!isLocked && lastActive > 0L && now - lastActive >= phoneLockPolicyMinutes * 60_000L) {
+                    isLocked = true
+                }
+            }
         }
         backgroundedAt = 0L
         store.refreshDailyGrant()
         lan.startDiscovery()
         startSyncHeartbeat()
         syncWebDav(showToast = false)
+        if (updateStage == PhoneUpdateStage.NEED_PERMISSION && updater.canInstallPackages()) {
+            updateStage = PhoneUpdateStage.READY
+            updateStatusText = "安装权限已开启，可点击立即安装"
+        }
         if (updater.shouldCheckAutomatically()) checkUpdate(manual = false)
     }
 
     fun onStop() {
-        backgroundedAt = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        backgroundedAt = now
+        if (!isLocked) {
+            securityPrefs.edit().putLong(KEY_LAST_ACTIVE_AT, now).apply()
+        }
         heartbeatJob?.cancel()
         heartbeatJob = null
         lan.stopDiscovery()
@@ -98,6 +120,7 @@ class PhoneController(
 
     fun onDestroy() {
         updateJob?.cancel()
+        store.flushPendingSync()
         updater.release()
     }
 
@@ -171,6 +194,14 @@ class PhoneController(
         }
     }
 
+    fun cancelUpdateDownload() {
+        if (updateStage == PhoneUpdateStage.DOWNLOADING) {
+            updateJob?.cancel()
+            updateStage = PhoneUpdateStage.AVAILABLE
+            updateStatusText = "已暂停下载，断点已保留"
+        }
+    }
+
     fun installReadyUpdate() {
         val file = downloadedApk ?: availableRelease?.let { updater.downloadedFile(it) } ?: return
         scope.launch {
@@ -188,11 +219,32 @@ class PhoneController(
 
     fun verifyPin(candidate: String): Boolean {
         val ok = candidate == raffleState.config.parentPin
-        if (ok) isLocked = false
+        if (ok) {
+            isLocked = false
+            securityPrefs.edit().putLong(KEY_LAST_ACTIVE_AT, System.currentTimeMillis()).apply()
+        }
         return ok
     }
 
+    fun setPhoneLockPolicy(minutes: Int) {
+        phoneLockPolicyMinutes = minutes
+        val editor = securityPrefs.edit().putInt(KEY_LOCK_POLICY, minutes)
+        if (minutes == 0) {
+            isLocked = false
+        } else if (!isLocked) {
+            editor.putLong(KEY_LAST_ACTIVE_AT, System.currentTimeMillis())
+        }
+        editor.apply()
+        val msg = when (minutes) {
+            0 -> "已关闭手机端密码（电视端仍保留 4 位密码）"
+            -1 -> "已设为每次离开手机 App 自动锁定"
+            else -> "已设为离开 $minutes 分钟后自动锁定"
+        }
+        notify(msg)
+    }
+
     fun lockNow() {
+        securityPrefs.edit().putLong(KEY_LAST_ACTIVE_AT, 0L).apply()
         isLocked = true
     }
 
@@ -212,12 +264,18 @@ class PhoneController(
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
             while (true) {
-                if (pairedTv != null) {
+                if (pairedTv != null && !isLocked) {
                     syncWithTvNow(silent = true)
                 }
                 delay(4500L)
             }
         }
+    }
+
+    fun unpairTv() {
+        lan.clearPairing()
+        tvOnline = false
+        notify("已断开电视配对")
     }
 
     fun connectToDiscoveredTv(tv: DiscoveredTv) {
@@ -257,14 +315,20 @@ class PhoneController(
 
     fun syncWithTvNow(silent: Boolean = false) {
         scope.launch {
-            val res = lan.syncWithTv(store.state.value)
-            res.onSuccess { merged ->
-                store.mergeRemote(merged)
-                tvOnline = true
-                if (!silent) notify("已与电视完成双向同步")
-            }.onFailure {
-                tvOnline = false
-                if (!silent) notify("电视当前离线，改动已保存在本地，开机自动同步")
+            if (silent && !tvSyncMutex.tryLock()) return@launch
+            if (!silent) tvSyncMutex.lock()
+            try {
+                val res = lan.syncWithTv(store.state.value)
+                res.onSuccess { merged ->
+                    store.mergeRemote(merged)
+                    tvOnline = true
+                    if (!silent) notify("已与电视完成双向同步")
+                }.onFailure {
+                    tvOnline = false
+                    if (!silent) notify("电视当前离线，改动已保存在本地，开机自动同步")
+                }
+            } finally {
+                tvSyncMutex.unlock()
             }
         }
     }
@@ -282,7 +346,11 @@ class PhoneController(
     }
 
     fun redeem(recordId: String) {
-        val rec = store.redeemRecord(recordId) ?: return
+        val rec = store.redeemRecord(recordId)
+        if (rec == null) {
+            notify("这项奖励已兑现或已被清理")
+            return
+        }
         notify("已核销「${rec.prizeName}」")
         pushEverywhere()
     }
@@ -294,6 +362,36 @@ class PhoneController(
             pushEverywhere()
         } else {
             notify("目前没有待结账的零花钱")
+        }
+    }
+
+    fun redeemAllPending() {
+        val count = store.redeemAllPending()
+        if (count > 0) {
+            notify("已一键核销 $count 项待兑现奖励")
+            pushEverywhere()
+        } else {
+            notify("目前没有待兑现的奖励")
+        }
+    }
+
+    fun deleteAllPendingRecords() {
+        val count = store.deleteAllPendingRecords()
+        if (count > 0) {
+            notify("已删除 $count 项待兑现记录并同步到电视")
+            pushEverywhere()
+        } else {
+            notify("目前没有待兑现的记录")
+        }
+    }
+
+    fun clearAllWinRecords() {
+        val count = store.clearAllWinRecords()
+        if (count > 0) {
+            notify("已清空全部 $count 条中奖记录并同步到电视")
+            pushEverywhere()
+        } else {
+            notify("中奖记录已经是空的")
         }
     }
 
@@ -380,6 +478,17 @@ class PhoneController(
         pushEverywhere()
     }
 
+    fun resetDefaultPrizes() {
+        store.updateConfig { cfg ->
+            cfg.copy(
+                prizes = DefaultPrizes.list,
+                equalProbability = false,
+            )
+        }
+        notify("已恢复默认 12 格奖品与阶梯概率")
+        pushEverywhere()
+    }
+
     fun saveAndTestWebDav(account: WebDavAccount, sendToTv: Boolean) {
         scope.launch {
             notify("正在验证 WebDAV 账号…")
@@ -430,6 +539,21 @@ class PhoneController(
         bannerJob = scope.launch {
             delay(2800)
             statusBanner = null
+        }
+    }
+
+    companion object {
+        private const val KEY_LOCK_POLICY = "phone_lock_policy_minutes"
+        private const val KEY_LAST_ACTIVE_AT = "phone_last_active_at"
+        private const val DEFAULT_LOCK_POLICY_MINUTES = 30
+
+        private fun computeInitialLocked(prefs: android.content.SharedPreferences): Boolean {
+            val policy = prefs.getInt(KEY_LOCK_POLICY, DEFAULT_LOCK_POLICY_MINUTES)
+            if (policy == 0) return false
+            if (policy < 0) return true
+            val lastActive = prefs.getLong(KEY_LAST_ACTIVE_AT, 0L)
+            if (lastActive <= 0L) return true
+            return (System.currentTimeMillis() - lastActive) >= policy * 60_000L
         }
     }
 }

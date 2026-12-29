@@ -52,6 +52,9 @@ class LanClient(context: Context) {
         .build()
 
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private val resolveLock = Any()
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var resolving = false
 
     private val _discovered = MutableStateFlow<List<DiscoveredTv>>(emptyList())
     val discovered: StateFlow<List<DiscoveredTv>> = _discovered.asStateFlow()
@@ -71,39 +74,79 @@ class LanClient(context: Context) {
                 _discovered.value = _discovered.value.filterNot { it.serviceName == serviceInfo.serviceName }
             }
 
-            @Suppress("DEPRECATION")
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!serviceInfo.serviceType.contains("starraffle")) return
-                runCatching {
-                    nsd.resolveService(
-                        serviceInfo,
-                        object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
-                            override fun onServiceResolved(info: NsdServiceInfo) {
-                                val host = info.host?.hostAddress ?: return
-                                val tv = DiscoveredTv(info.serviceName, host, info.port)
-                                val current = _discovered.value.filterNot { it.host == host && it.port == info.port }
-                                _discovered.value = current + tv
-                                // 若已配对过且 IP 变动，自动更新为最新局域网 IP
-                                _paired.value?.let { old ->
-                                    if (old.host != host && old.port == info.port) {
-                                        savePaired(old.copy(host = host))
-                                    }
-                                }
-                            }
-                        },
-                    )
-                }
+                enqueueResolve(nsd, serviceInfo)
             }
         }
         discoveryListener = listener
         runCatching { nsd.discoverServices(LanProtocol.NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }
     }
 
+    /** Android NsdManager 在部分系统上同时只能执行一个 resolveService，串行排队可避免 FAILURE_ALREADY_ACTIVE 丢设备 */
+    @Suppress("DEPRECATION")
+    private fun enqueueResolve(nsd: NsdManager, info: NsdServiceInfo) {
+        val next = synchronized(resolveLock) {
+            if (resolveQueue.none { it.serviceName == info.serviceName }) {
+                resolveQueue.addLast(info)
+            }
+            if (resolving) return
+            resolving = true
+            resolveQueue.removeFirstOrNull()
+        } ?: return
+        resolveNext(nsd, next)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveNext(nsd: NsdManager, target: NsdServiceInfo) {
+        fun advance() {
+            val next = synchronized(resolveLock) {
+                val polled = resolveQueue.removeFirstOrNull()
+                if (polled == null) resolving = false
+                polled
+            }
+            if (next != null) resolveNext(nsd, next)
+        }
+
+        val started = runCatching {
+            nsd.resolveService(
+                target,
+                object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                        advance()
+                    }
+
+                    override fun onServiceResolved(info: NsdServiceInfo) {
+                        val host = info.host?.hostAddress
+                        if (host != null) {
+                            val tv = DiscoveredTv(info.serviceName, host, info.port)
+                            val current = _discovered.value.filterNot { it.host == host && it.port == info.port }
+                            val updatedList = current + tv
+                            _discovered.value = updatedList
+                            // 若已配对过且 IP 变动：优先按名称匹配或局域网内仅有一台电视时自动更新 IP
+                            _paired.value?.let { old ->
+                                val nameMatches = info.serviceName.contains(old.name.take(12), ignoreCase = true)
+                                if (old.host != host && old.port == info.port && (nameMatches || updatedList.size == 1)) {
+                                    savePaired(old.copy(host = host))
+                                }
+                            }
+                        }
+                        advance()
+                    }
+                },
+            )
+        }.isSuccess
+        if (!started) advance()
+    }
+
     fun stopDiscovery() {
         val nsd = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         discoveryListener?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         discoveryListener = null
+        synchronized(resolveLock) {
+            resolveQueue.clear()
+            resolving = false
+        }
     }
 
     suspend fun requestPair(host: String, port: Int): Result<Pair<PairedTv, RaffleState>> = withContext(Dispatchers.IO) {
