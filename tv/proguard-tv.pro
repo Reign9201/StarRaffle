@@ -1,0 +1,3 @@
+-dontwarn fi.iki.elonen.**
+-keep class fi.iki.elonen.** { *; }
+-dontwarn com.google.zxing.**

@@ -1,0 +1,40 @@
+[versions]
+agp = "9.4.0"
+kotlinCompose = "2.2.10"
+composeBom = "2025.09.00"
+activityCompose = "1.10.1"
+lifecycleCompose = "2.10.0"
+coroutines = "1.11.0"
+okhttp = "5.4.0"
+nanohttpd = "2.3.1"
+zxing = "3.5.3"
+desugarJdkLibs = "2.0.4"
+junit = "4.13.2"
+orgJson = "20240303"
+
+[plugins]
+application = { id = "com.android.application", version.ref = "agp" }
+library = { id = "com.android.library", version.ref = "agp" }
+composeCompiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlinCompose" }
+
+[libraries]
+composeBom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+composeUi = { module = "androidx.compose.ui:ui" }
+composeUiGraphics = { module = "androidx.compose.ui:ui-graphics" }
+composeFoundation = { module = "androidx.compose.foundation:foundation" }
+composeMaterial3 = { module = "androidx.compose.material3:material3" }
+composeMaterialIcons = { module = "androidx.compose.material:material-icons-extended" }
+composeUiTooling = { module = "androidx.compose.ui:ui-tooling" }
+activityCompose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+lifecycleCompose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycleCompose" }
+lifecycleRuntimeKtx = { module = "androidx.lifecycle:lifecycle-runtime-ktx", version.ref = "lifecycleCompose" }
+lifecycleViewModelCompose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycleCompose" }
+coreKtx = { module = "androidx.core:core-ktx", version = "1.16.0" }
+coroutinesCore = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutinesAndroid = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+nanohttpd = { module = "org.nanohttpd:nanohttpd", version.ref = "nanohttpd" }
+zxingCore = { module = "com.google.zxing:core", version.ref = "zxing" }
+desugarJdkLibs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugarJdkLibs" }
+junit = { module = "junit:junit", version.ref = "junit" }
+orgJson = { module = "org.json:json", version.ref = "orgJson" }
