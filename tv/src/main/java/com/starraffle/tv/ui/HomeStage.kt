@@ -302,6 +302,7 @@ fun TvRaffleRoot(controller: TvRaffleController) {
             TvOverlay.LOCK -> ParentLockOverlay(controller)
             TvOverlay.PARENT -> ParentSettingsOverlay(controller)
             TvOverlay.PAIR -> PhonePairOverlay(controller)
+            TvOverlay.UPDATE -> TvUpdateOverlay(controller)
             null -> Unit
         }
 

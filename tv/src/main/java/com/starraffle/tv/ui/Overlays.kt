@@ -42,10 +42,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.starraffle.shared.engine.RaffleEngine
-import com.starraffle.shared.model.LockMode
 import com.starraffle.shared.model.PrizeTier
+import com.starraffle.shared.update.formatFileSize
 import com.starraffle.tv.LockPurpose
 import com.starraffle.tv.TvRaffleController
+import com.starraffle.tv.TvUpdateStage
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.random.Random
@@ -613,6 +614,99 @@ fun PhonePairOverlay(controller: TvRaffleController) {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 TvActionButton("允许连接", primary = true, focused = controller.pairFocusAllow)
                 TvActionButton("拒绝", primary = false, focused = !controller.pairFocusAllow)
+            }
+        }
+    }
+}
+
+@Composable
+fun TvUpdateOverlay(controller: TvRaffleController) {
+    val stage = controller.updateStage
+    val rel = controller.updateRelease
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xD9080A18)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(460.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF1F2352), Color(0xFF141738))))
+                .border(2.dp, TvPalette.Gold, RoundedCornerShape(22.dp))
+                .padding(26.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val title = when (stage) {
+                TvUpdateStage.CHECKING -> "⬆️ 正在检查更新"
+                TvUpdateStage.UP_TO_DATE -> "✅ 已是最新版本"
+                TvUpdateStage.AVAILABLE -> "🎉 发现新版本 v${rel?.versionName.orEmpty()}"
+                TvUpdateStage.DOWNLOADING -> "⬇️ 正在下载 v${rel?.versionName.orEmpty()}"
+                TvUpdateStage.READY -> "✅ 安装包已就绪"
+                TvUpdateStage.NEED_PERMISSION -> "🔐 需要安装权限"
+                TvUpdateStage.ERROR -> "⚠️ 更新遇到问题"
+            }
+            BasicText(title, style = tvText(20.sp, TvPalette.Text, FontWeight.Black))
+
+            if (rel != null && rel.size > 0L && stage == TvUpdateStage.AVAILABLE) {
+                Spacer(Modifier.height(4.dp))
+                BasicText("安装包大小：${formatFileSize(rel.size)}", style = tvText(11.sp, TvPalette.Gold, FontWeight.Bold))
+            }
+
+            Spacer(Modifier.height(12.dp))
+            BasicText(
+                text = controller.updateMessage,
+                style = tvText(13.sp, TvPalette.Muted, FontWeight.Medium, TextAlign.Center),
+            )
+
+            if (stage == TvUpdateStage.DOWNLOADING) {
+                Spacer(Modifier.height(16.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(TvPalette.PanelSoft),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth((controller.updateProgress / 100f).coerceIn(0f, 1f))
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(TvPalette.Gold),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                BasicText("${controller.updateProgress}% · 按返回键可暂停（保留断点）", style = tvText(11.sp, TvPalette.Gold, FontWeight.Bold))
+            }
+
+            Spacer(Modifier.height(22.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                when (stage) {
+                    TvUpdateStage.CHECKING, TvUpdateStage.DOWNLOADING -> {
+                        TvActionButton("取消并返回", primary = false, focused = true)
+                    }
+                    TvUpdateStage.UP_TO_DATE -> {
+                        TvActionButton("知道了", primary = true, focused = true)
+                    }
+                    TvUpdateStage.AVAILABLE -> {
+                        TvActionButton("立即更新", primary = true, focused = controller.updateFocusPrimary)
+                        TvActionButton("稍后再说", primary = false, focused = !controller.updateFocusPrimary)
+                    }
+                    TvUpdateStage.READY -> {
+                        TvActionButton("立即安装", primary = true, focused = controller.updateFocusPrimary)
+                        TvActionButton("稍后", primary = false, focused = !controller.updateFocusPrimary)
+                    }
+                    TvUpdateStage.NEED_PERMISSION -> {
+                        TvActionButton("继续安装", primary = true, focused = controller.updateFocusPrimary)
+                        TvActionButton("取消", primary = false, focused = !controller.updateFocusPrimary)
+                    }
+                    TvUpdateStage.ERROR -> {
+                        TvActionButton("重试", primary = true, focused = controller.updateFocusPrimary)
+                        TvActionButton("关闭", primary = false, focused = !controller.updateFocusPrimary)
+                    }
+                }
             }
         }
     }

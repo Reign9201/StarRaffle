@@ -17,22 +17,27 @@ import com.starraffle.shared.model.WinRecord
 import com.starraffle.shared.storage.MergeNotice
 import com.starraffle.shared.storage.RaffleStore
 import com.starraffle.shared.sync.WebDavSync
+import com.starraffle.shared.update.AppRelease
+import com.starraffle.shared.update.AppUpdater
 import com.starraffle.tv.audio.TvSoundEngine
 import com.starraffle.tv.server.PairRequest
 import com.starraffle.tv.server.TvLanServer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.random.Random
 
 enum class RemoteKey { UP, DOWN, LEFT, RIGHT, OK, MENU, BACK }
 enum class HomeFocus { HUB, HISTORY, PARENT }
-enum class TvOverlay { WIN, HISTORY, LOCK, PARENT, PAIR }
+enum class TvOverlay { WIN, HISTORY, LOCK, PARENT, PAIR, UPDATE }
 enum class LockPurpose { PARENT_SETTINGS, REDEEM }
+enum class TvUpdateStage { CHECKING, UP_TO_DATE, AVAILABLE, DOWNLOADING, READY, NEED_PERMISSION, ERROR }
 
 data class WinAction(val label: String, val primary: Boolean, val onRun: () -> Unit)
 
@@ -42,6 +47,7 @@ class TvRaffleController(
     private val onExitApp: () -> Unit,
 ) {
     val store = RaffleStore(context, devicePrefix = "tv")
+    val updater = AppUpdater(context, platform = "tv")
     private val sound = TvSoundEngine(context)
     private val webDavSync = WebDavSync()
 
@@ -135,6 +141,20 @@ class TvRaffleController(
     var pairFocusAllow by mutableStateOf(true)
         private set
 
+    // 应用内升级状态
+    var updateStage by mutableStateOf(TvUpdateStage.UP_TO_DATE)
+        private set
+    var updateRelease by mutableStateOf<AppRelease?>(null)
+        private set
+    var updateProgress by mutableIntStateOf(0)
+        private set
+    var updateMessage by mutableStateOf("")
+        private set
+    var updateFocusPrimary by mutableStateOf(true)
+        private set
+    private var updateFile: File? = null
+    private var updateJob: Job? = null
+
     // 顶部横幅提示 & 返回退出防误触
     var bannerMessage by mutableStateOf<String?>(null)
         private set
@@ -167,6 +187,7 @@ class TvRaffleController(
         lanServer.begin()
         refreshQr()
         syncWebDavAsync(showFeedback = false)
+        checkUpdateSilentlyIfDue()
     }
 
     fun onStop() {
@@ -174,8 +195,10 @@ class TvRaffleController(
     }
 
     fun onDestroy() {
+        updateJob?.cancel()
         idleBulbJob?.cancel()
         lanServer.shutdown()
+        updater.release()
         sound.release()
     }
 
@@ -232,6 +255,7 @@ class TvRaffleController(
 
         when (overlay) {
             TvOverlay.PAIR -> handlePairKey(key)
+            TvOverlay.UPDATE -> handleUpdateKey(key)
             TvOverlay.WIN -> handleWinKey(key)
             TvOverlay.LOCK -> handleLockKey(key)
             TvOverlay.HISTORY -> handleHistoryKey(key)
@@ -556,7 +580,139 @@ class TvRaffleController(
                 if (webDavAccount.isConfigured) syncWebDavAsync(showFeedback = true)
                 else showBanner("在 Android 手机端配好坚果云后可一键发到电视")
             },
+            ParentSettingRow(
+                "检查应用更新",
+                updateRelease?.let { "发现新版 v${it.versionName} ›" } ?: "当前 v${updater.installedVersionName}",
+            ) {
+                openUpdateManualCheck()
+            },
         )
+    }
+
+    private fun checkUpdateSilentlyIfDue() {
+        if (!updater.shouldCheckAutomatically()) return
+        scope.launch {
+            runCatching { updater.check() }.getOrNull()?.let { rel ->
+                updateRelease = rel
+                if (!updater.isPostponed(rel)) {
+                    showBanner("⬆️ 发现新版本 v${rel.versionName}，可在家长设置中升级")
+                }
+            }
+        }
+    }
+
+    private fun openUpdateManualCheck() {
+        updateJob?.cancel()
+        updateStage = TvUpdateStage.CHECKING
+        updateMessage = "正在连接 GitHub Releases 检查更新…"
+        updateFocusPrimary = true
+        overlay = TvOverlay.UPDATE
+        updateJob = scope.launch {
+            runCatching { updater.check() }
+                .onSuccess { rel ->
+                    updateRelease = rel
+                    if (rel == null) {
+                        updateStage = TvUpdateStage.UP_TO_DATE
+                        updateMessage = "星星大转盘 v${updater.installedVersionName} 已是最新版本"
+                    } else {
+                        val cached = updater.downloadedFile(rel)
+                        if (cached != null) {
+                            updateFile = cached
+                            updateProgress = 100
+                            updateStage = TvUpdateStage.READY
+                            updateMessage = "新版本 v${rel.versionName} 已下载并通过校验"
+                        } else {
+                            updateStage = TvUpdateStage.AVAILABLE
+                            updateMessage = rel.notes.ifBlank { "发现新版本 v${rel.versionName}" }
+                        }
+                    }
+                    updateFocusPrimary = true
+                }
+                .onFailure { err ->
+                    updateStage = TvUpdateStage.ERROR
+                    updateMessage = err.message ?: "检查更新失败，请检查网络"
+                    updateFocusPrimary = true
+                }
+        }
+    }
+
+    private fun startTvDownload() {
+        val rel = updateRelease ?: return
+        updateJob?.cancel()
+        updateStage = TvUpdateStage.DOWNLOADING
+        updateProgress = 0
+        updateMessage = "正在下载 v${rel.versionName}（支持断点续传）…"
+        updateJob = scope.launch {
+            try {
+                val file = updater.download(rel) { pct -> updateProgress = pct }
+                updateFile = file
+                updateProgress = 100
+                updateStage = TvUpdateStage.READY
+                updateMessage = "下载并校验完成，准备安装 v${rel.versionName}"
+                updateFocusPrimary = true
+            } catch (_: CancellationException) {
+                // 用户按返回键暂停，保留 .part 断点文件
+            } catch (err: Exception) {
+                updateStage = TvUpdateStage.ERROR
+                updateMessage = err.message ?: "下载失败，已保留断点"
+                updateFocusPrimary = true
+            }
+        }
+    }
+
+    private fun triggerTvInstall() {
+        val file = updateFile ?: return
+        scope.launch {
+            val started = runCatching { updater.install(file) }.getOrElse { err ->
+                updateStage = TvUpdateStage.ERROR
+                updateMessage = "启动安装失败：${err.message ?: "未知错误"}"
+                return@launch
+            }
+            if (!started) {
+                updateStage = TvUpdateStage.NEED_PERMISSION
+                updateMessage = "请在系统设置中允许「安装未知应用」，返回后再按安装"
+                updateFocusPrimary = true
+            } else {
+                showBanner("已调起系统安装界面")
+                overlay = TvOverlay.PARENT
+            }
+        }
+    }
+
+    private fun handleUpdateKey(key: RemoteKey) {
+        when (key) {
+            RemoteKey.BACK -> {
+                if (updateStage == TvUpdateStage.DOWNLOADING || updateStage == TvUpdateStage.CHECKING) {
+                    updateJob?.cancel()
+                    showBanner("已暂停更新，断点已保留")
+                }
+                overlay = TvOverlay.PARENT
+            }
+            RemoteKey.LEFT -> { updateFocusPrimary = true; sound.playFocus() }
+            RemoteKey.RIGHT -> { updateFocusPrimary = false; sound.playFocus() }
+            RemoteKey.OK -> when (updateStage) {
+                TvUpdateStage.UP_TO_DATE -> overlay = TvOverlay.PARENT
+                TvUpdateStage.AVAILABLE -> {
+                    if (updateFocusPrimary) startTvDownload()
+                    else {
+                        updateRelease?.let { updater.postpone(it) }
+                        overlay = TvOverlay.PARENT
+                    }
+                }
+                TvUpdateStage.READY, TvUpdateStage.NEED_PERMISSION -> {
+                    if (updateFocusPrimary) triggerTvInstall() else overlay = TvOverlay.PARENT
+                }
+                TvUpdateStage.ERROR -> {
+                    if (updateFocusPrimary) {
+                        if (updateRelease != null) startTvDownload() else openUpdateManualCheck()
+                    } else {
+                        overlay = TvOverlay.PARENT
+                    }
+                }
+                TvUpdateStage.CHECKING, TvUpdateStage.DOWNLOADING -> Unit
+            }
+            else -> Unit
+        }
     }
 
     private fun handleParentKey(key: RemoteKey) {

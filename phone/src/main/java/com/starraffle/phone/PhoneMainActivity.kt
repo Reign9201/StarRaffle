@@ -33,4 +33,9 @@ class PhoneMainActivity : ComponentActivity() {
         controller.onStop()
         super.onStop()
     }
+
+    override fun onDestroy() {
+        controller.onDestroy()
+        super.onDestroy()
+    }
 }

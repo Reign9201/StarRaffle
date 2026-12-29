@@ -14,11 +14,17 @@ import com.starraffle.shared.model.RaffleState
 import com.starraffle.shared.model.WebDavAccount
 import com.starraffle.shared.storage.RaffleStore
 import com.starraffle.shared.sync.WebDavSync
+import com.starraffle.shared.update.AppRelease
+import com.starraffle.shared.update.AppUpdater
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.io.File
+
+enum class PhoneUpdateStage { IDLE, CHECKING, UP_TO_DATE, AVAILABLE, DOWNLOADING, READY, NEED_PERMISSION, ERROR }
 
 class PhoneController(
     context: Context,
@@ -26,6 +32,7 @@ class PhoneController(
 ) {
     val store = RaffleStore(context, devicePrefix = "phone")
     val lan = LanClient(context)
+    val updater = AppUpdater(context, platform = "phone")
     private val webDavSync = WebDavSync()
 
     var raffleState by mutableStateOf(store.state.value)
@@ -46,6 +53,20 @@ class PhoneController(
         private set
     private var backgroundedAt = 0L
 
+    // 应用内升级状态
+    var updateStage by mutableStateOf(PhoneUpdateStage.IDLE)
+        private set
+    var availableRelease by mutableStateOf<AppRelease?>(null)
+        private set
+    var updateProgress by mutableStateOf(0)
+        private set
+    var updateStatusText by mutableStateOf("")
+        private set
+    var autoCheckUpdate by mutableStateOf(updater.autoCheckEnabled)
+        private set
+    private var downloadedApk: File? = null
+    private var updateJob: Job? = null
+
     private var heartbeatJob: Job? = null
     private var bannerJob: Job? = null
 
@@ -65,6 +86,7 @@ class PhoneController(
         lan.startDiscovery()
         startSyncHeartbeat()
         syncWebDav(showToast = false)
+        if (updater.shouldCheckAutomatically()) checkUpdate(manual = false)
     }
 
     fun onStop() {
@@ -72,6 +94,96 @@ class PhoneController(
         heartbeatJob?.cancel()
         heartbeatJob = null
         lan.stopDiscovery()
+    }
+
+    fun onDestroy() {
+        updateJob?.cancel()
+        updater.release()
+    }
+
+    fun toggleAutoCheckUpdate() {
+        val next = !autoCheckUpdate
+        updater.autoCheckEnabled = next
+        autoCheckUpdate = next
+    }
+
+    fun checkUpdate(manual: Boolean = true) {
+        if (updateStage == PhoneUpdateStage.CHECKING || updateStage == PhoneUpdateStage.DOWNLOADING) return
+        updateJob?.cancel()
+        if (manual) {
+            updateStage = PhoneUpdateStage.CHECKING
+            updateStatusText = "正在检查 GitHub Releases…"
+        }
+        updateJob = scope.launch {
+            runCatching { updater.check() }
+                .onSuccess { rel ->
+                    availableRelease = rel
+                    if (rel == null) {
+                        updateStage = if (manual) PhoneUpdateStage.UP_TO_DATE else PhoneUpdateStage.IDLE
+                        updateStatusText = "当前 v${updater.installedVersionName} 已是最新版本"
+                        if (manual) notify("当前已是最新版本 v${updater.installedVersionName}")
+                    } else {
+                        val cached = updater.downloadedFile(rel)
+                        if (cached != null) {
+                            downloadedApk = cached
+                            updateProgress = 100
+                            updateStage = PhoneUpdateStage.READY
+                            updateStatusText = "v${rel.versionName} 已下载完成，可直接安装"
+                        } else {
+                            updateStage = PhoneUpdateStage.AVAILABLE
+                            updateStatusText = rel.notes.ifBlank { "发现新版本 v${rel.versionName}" }
+                        }
+                        if (!manual && !updater.isPostponed(rel)) {
+                            notify("发现新版本 v${rel.versionName}，可在设置中升级")
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    if (manual) {
+                        updateStage = PhoneUpdateStage.ERROR
+                        updateStatusText = err.message ?: "检查更新失败，请检查网络"
+                    }
+                }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val rel = availableRelease ?: return
+        updateJob?.cancel()
+        updateStage = PhoneUpdateStage.DOWNLOADING
+        updateProgress = 0
+        updateStatusText = "正在下载 v${rel.versionName}…"
+        updateJob = scope.launch {
+            try {
+                val file = updater.download(rel) { pct -> updateProgress = pct }
+                downloadedApk = file
+                updateProgress = 100
+                updateStage = PhoneUpdateStage.READY
+                updateStatusText = "下载并校验完成，正在调起安装…"
+                installReadyUpdate()
+            } catch (_: CancellationException) {
+                updateStage = PhoneUpdateStage.AVAILABLE
+                updateStatusText = "已暂停下载，断点已保留"
+            } catch (err: Exception) {
+                updateStage = PhoneUpdateStage.ERROR
+                updateStatusText = err.message ?: "下载失败，已保留断点"
+            }
+        }
+    }
+
+    fun installReadyUpdate() {
+        val file = downloadedApk ?: availableRelease?.let { updater.downloadedFile(it) } ?: return
+        scope.launch {
+            val started = runCatching { updater.install(file) }.getOrElse { err ->
+                updateStage = PhoneUpdateStage.ERROR
+                updateStatusText = "调起安装失败：${err.message ?: "未知错误"}"
+                return@launch
+            }
+            if (!started) {
+                updateStage = PhoneUpdateStage.NEED_PERMISSION
+                updateStatusText = "请在系统设置允许「安装未知应用」，返回后再点安装"
+            }
+        }
     }
 
     fun verifyPin(candidate: String): Boolean {

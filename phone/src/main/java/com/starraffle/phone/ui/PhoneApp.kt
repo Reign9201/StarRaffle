@@ -37,9 +37,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Backspace
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.AlertDialog
@@ -92,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.starraffle.phone.PhoneController
+import com.starraffle.phone.PhoneUpdateStage
 import com.starraffle.shared.engine.RaffleEngine
 import com.starraffle.shared.model.DefaultPrizes
 import com.starraffle.shared.model.PrizeItem
@@ -99,6 +101,7 @@ import com.starraffle.shared.model.PrizeTier
 import com.starraffle.shared.model.RaffleConfig
 import com.starraffle.shared.model.WebDavAccount
 import com.starraffle.shared.model.formatYuan
+import com.starraffle.shared.update.formatFileSize
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1123,6 +1126,106 @@ private fun SettingsTab(controller: PhoneController) {
 
             item {
                 ModernCard {
+                    val rel = controller.availableRelease
+                    val stage = controller.updateStage
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = PhoneColors.Coral, modifier = Modifier.size(20.dp))
+                            Text("应用更新", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = PhoneColors.Ink)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (rel != null) PhoneColors.CoralSoft else PhoneColors.FieldBg)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = if (rel != null) "新版 v${rel.versionName}" else "v${controller.updater.installedVersionName}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (rel != null) PhoneColors.Coral else PhoneColors.InkSecondary,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    SettingRowSwitch(
+                        title = "每日自动检查更新",
+                        subtitle = "来自 GitHub Releases，安装前自动校验 SHA-256",
+                        checked = controller.autoCheckUpdate,
+                    ) { controller.toggleAutoCheckUpdate() }
+
+                    if (controller.updateStatusText.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = controller.updateStatusText,
+                            fontSize = 12.sp,
+                            color = if (stage == PhoneUpdateStage.ERROR) PhoneColors.Coral else PhoneColors.InkSecondary,
+                        )
+                    }
+
+                    if (stage == PhoneUpdateStage.DOWNLOADING) {
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(PhoneColors.FieldBg),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth((controller.updateProgress / 100f).coerceIn(0f, 1f))
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(PhoneColors.Coral),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text("已下载 ${controller.updateProgress}%", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PhoneColors.Coral)
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    val btnLabel = when (stage) {
+                        PhoneUpdateStage.CHECKING -> "正在检查…"
+                        PhoneUpdateStage.DOWNLOADING -> "下载中 ${controller.updateProgress}%"
+                        PhoneUpdateStage.AVAILABLE -> "立即下载 v${rel?.versionName.orEmpty()} ${formatFileSize(rel?.size ?: 0L)}"
+                        PhoneUpdateStage.READY -> "立即安装 v${rel?.versionName.orEmpty()}"
+                        PhoneUpdateStage.NEED_PERMISSION -> "授权后继续安装"
+                        PhoneUpdateStage.ERROR -> "重试检查 / 下载"
+                        else -> "检查更新"
+                    }
+                    val enabled = stage != PhoneUpdateStage.CHECKING && stage != PhoneUpdateStage.DOWNLOADING
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                if (rel != null) Brush.linearGradient(listOf(Color(0xFFFF6B8B), PhoneColors.Coral))
+                                else Brush.linearGradient(listOf(PhoneColors.HeroStart, PhoneColors.HeroEnd)),
+                            )
+                            .clickable(enabled = enabled) {
+                                when (stage) {
+                                    PhoneUpdateStage.AVAILABLE -> controller.downloadAndInstallUpdate()
+                                    PhoneUpdateStage.READY, PhoneUpdateStage.NEED_PERMISSION -> controller.installReadyUpdate()
+                                    PhoneUpdateStage.ERROR -> if (rel != null) controller.downloadAndInstallUpdate() else controller.checkUpdate(true)
+                                    else -> controller.checkUpdate(true)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(btnLabel.trim(), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+
+            item {
+                ModernCard {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = PhoneColors.Indigo, modifier = Modifier.size(20.dp))
                         Text("WebDAV 外网云同步（可选）", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = PhoneColors.Ink)
@@ -1677,7 +1780,7 @@ private fun PhonePinLockScreen(
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(Icons.Rounded.Backspace, contentDescription = "退格", tint = PhoneColors.Ink, modifier = Modifier.size(24.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.Backspace, contentDescription = "退格", tint = PhoneColors.Ink, modifier = Modifier.size(24.dp))
                                 }
                             }
                             else -> {

@@ -18,6 +18,7 @@ dependencies {
     api(libs.coroutinesCore)
     api(libs.coroutinesAndroid)
     api(libs.okhttp)
+    implementation(libs.coreKtx)
     testImplementation(libs.junit)
     testImplementation(libs.orgJson)
 }

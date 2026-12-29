@@ -84,6 +84,27 @@ StarRaffle/
 
 ---
 
+## 应用内升级与发布
+
+TV 端与手机家长端共用 [AppUpdater.kt](shared/src/main/java/com/starraffle/shared/update/AppUpdater.kt)，直接从本仓库的 GitHub Releases 检查更新：
+
+- **检查更新入口**：
+  - TV 端：`家长设置 → 检查应用更新`（亦支持每日启动静默检查一次）。
+  - 手机家长端：`转盘设置 → 规则与云同步 → 应用更新`。
+- **安全与体验**：下载支持 HTTP Range 断点续传与已下载包缓存复用，安装前强制校验 SHA-256，支持 `PackageInstaller` 会话安装并自动引导「安装未知应用」权限。
+- **一键发布新版到 GitHub Releases**：
+
+```bash
+# 1. 升级 tv/build.gradle.kts 与 phone/build.gradle.kts 的 versionCode / versionName 并构建签名 Release 包
+./gradlew :tv:assembleRelease :phone:assembleRelease
+
+# 2. 发布到 GitHub Releases（自动命名并写入隐藏 SHA-256 校验行；加 --dry-run 可先演练）
+node scripts/publish-github-release.mjs --platform tv --apk build/tv/outputs/apk/release/tv-release.apk --notes "版本更新说明"
+node scripts/publish-github-release.mjs --platform phone --apk build/phone/outputs/apk/release/phone-release.apk
+```
+
+---
+
 ## 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源。
