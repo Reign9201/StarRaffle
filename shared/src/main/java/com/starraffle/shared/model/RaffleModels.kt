@@ -86,6 +86,10 @@ data class RaffleState(
     val config: RaffleConfig = RaffleConfig(),
     val chanceEvents: List<ChanceEvent> = emptyList(),
     val winRecords: List<WinRecord> = emptyList(),
+    /** 清理水位线：创建时间 <= 此时间戳的中奖记录在双端合并时自动丢弃，防止旧数据同步复活 */
+    val recordsClearedBefore: Long = 0L,
+    /** 单项/批量删除墓碑集合：记录被删除的中奖记录 ID，双端合并时自动过滤 */
+    val deletedRecordIds: Set<String> = emptySet(),
 )
 
 data class WebDavAccount(

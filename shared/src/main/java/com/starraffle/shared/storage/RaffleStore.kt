@@ -17,6 +17,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 data class SpinCommitResult(
     val prizeIndex: Int,
@@ -33,7 +35,8 @@ data class MergeNotice(
 
 /**
  * 本地原子持久化状态仓库（TV 与手机端共用）。
- * 所有写操作都在同步锁内先落盘（临时文件替换）再通知 [state]。
+ * - 内存状态在同步锁内立即更新并通知 [state]，避免主线程阻塞在闪存 `fsync` 上造成掉帧或 ANR；
+ * - 磁盘持久化通过单线程串行 I/O 队列按序落盘（备份 `.bak` + 临时文件 `fsync` + 原子重命名），并自动合并连续写入。
  */
 class RaffleStore(context: Context, private val devicePrefix: String) {
     private val appContext = context.applicationContext
@@ -41,6 +44,10 @@ class RaffleStore(context: Context, private val devicePrefix: String) {
     private val backupFile = File(appContext.filesDir, "star_raffle_state.bak")
     private val prefs = appContext.getSharedPreferences("star_raffle_meta", Context.MODE_PRIVATE)
     private val lock = Any()
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "starraffle-store-io").apply { isDaemon = true }
+    }
+    private val pendingWrite = AtomicReference<RaffleState?>(null)
 
     val deviceId: String = prefs.getString("device_id", null) ?: run {
         val id = "${devicePrefix}_${UUID.randomUUID().toString().take(8)}"
@@ -129,8 +136,12 @@ class RaffleStore(context: Context, private val devicePrefix: String) {
             )
         }
         val next = cur.copy(
-            config = if (!clearAll && cur.config.unlimitedChances) {
-                cur.config.copy(unlimitedChances = false, updatedAt = now)
+            config = if (cur.config.unlimitedChances) {
+                // 无论是「清零」还是手动发放具体次数，都关闭无限次模式，确保结果符合家长预期
+                cur.config.copy(
+                    unlimitedChances = false,
+                    updatedAt = maxOf(now, cur.config.updatedAt + 1L),
+                )
             } else {
                 cur.config
             },
@@ -146,7 +157,10 @@ class RaffleStore(context: Context, private val devicePrefix: String) {
         var target: WinRecord? = null
         val updated = cur.winRecords.map { rec ->
             if (rec.id == recordId && rec.redeemedAt == null) {
-                rec.copy(redeemedAt = now).also { target = it }
+                rec.copy(
+                    redeemedAt = now,
+                    moneySettledAt = if (rec.moneyCents > 0) (rec.moneySettledAt ?: now) else rec.moneySettledAt,
+                ).also { target = it }
             } else {
                 rec
             }
@@ -176,6 +190,57 @@ class RaffleStore(context: Context, private val devicePrefix: String) {
             persistAndEmit(cur.copy(winRecords = updated))
         }
         settledCents
+    }
+
+    /** 一键将所有「待兑现」奖品标为已兑现（含零花钱一并结清），保留历史记录。 */
+    fun redeemAllPending(): Int = synchronized(lock) {
+        val cur = _state.value
+        val now = System.currentTimeMillis()
+        var count = 0
+        val updated = cur.winRecords.map { rec ->
+            if (!rec.isRedeemed || (rec.moneyCents > 0 && rec.moneySettledAt == null)) {
+                count++
+                rec.copy(
+                    redeemedAt = rec.redeemedAt ?: now,
+                    moneySettledAt = if (rec.moneyCents > 0) (rec.moneySettledAt ?: now) else rec.moneySettledAt,
+                )
+            } else {
+                rec
+            }
+        }
+        if (count > 0) {
+            persistAndEmit(cur.copy(winRecords = updated))
+        }
+        count
+    }
+
+    /** 彻底删除所有「待兑现」记录（保留已兑现历史），写入删除墓碑避免双端同步复活。 */
+    fun deleteAllPendingRecords(): Int = synchronized(lock) {
+        val cur = _state.value
+        val pendingIds = cur.winRecords.filter { !it.isRedeemed }.map { it.id }
+        if (pendingIds.isEmpty()) return 0
+        val nextDeleted = (cur.deletedRecordIds + pendingIds).toList().takeLast(600).toCollection(LinkedHashSet())
+        val kept = cur.winRecords.filter { it.isRedeemed }
+        persistAndEmit(cur.copy(winRecords = kept, deletedRecordIds = nextDeleted))
+        pendingIds.size
+    }
+
+    /** 彻底清空全部中奖记录与账本（适合清理调试测试数据），推进清理水位线防止旧数据同步复活。 */
+    fun clearAllWinRecords(): Int = synchronized(lock) {
+        val cur = _state.value
+        val count = cur.winRecords.size
+        val now = System.currentTimeMillis()
+        val maxCreated = cur.winRecords.maxOfOrNull { it.createdAt } ?: 0L
+        val watermark = maxOf(now, maxCreated, cur.recordsClearedBefore)
+        if (count == 0 && watermark == cur.recordsClearedBefore) return 0
+        persistAndEmit(
+            cur.copy(
+                winRecords = emptyList(),
+                recordsClearedBefore = watermark,
+                deletedRecordIds = emptySet(),
+            ),
+        )
+        count
     }
 
     fun updateConfig(transform: (RaffleConfig) -> RaffleConfig) = synchronized(lock) {
@@ -244,8 +309,22 @@ class RaffleStore(context: Context, private val devicePrefix: String) {
     }
 
     private fun persistAndEmit(next: RaffleState) {
-        writeAtomically(next)
         _state.value = next
+        pendingWrite.set(next)
+        ioExecutor.execute {
+            val snapshot = pendingWrite.getAndSet(null) ?: return@execute
+            runCatching { writeAtomically(snapshot) }
+        }
+    }
+
+    /** 退出前确保最后一次内存变更已安全刷盘 */
+    fun flushPendingSync() {
+        runCatching {
+            ioExecutor.submit {
+                val snapshot = pendingWrite.getAndSet(null) ?: return@submit
+                runCatching { writeAtomically(snapshot) }
+            }.get()
+        }
     }
 
     /**

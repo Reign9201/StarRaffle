@@ -12,7 +12,10 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -66,7 +69,11 @@ class AppUpdater(
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences("star_raffle_updates", Context.MODE_PRIVATE)
     private val downloadMutex = Mutex()
+    private val receiverLock = Any()
     private var statusReceiver: BroadcastReceiver? = null
+
+    fun canInstallPackages(): Boolean =
+        Build.VERSION.SDK_INT < 26 || appContext.packageManager.canRequestPackageInstalls()
 
     val installedVersionName: String
         get() = runCatching {
@@ -195,8 +202,10 @@ class AppUpdater(
     }
 
     fun release() {
-        statusReceiver?.let { runCatching { appContext.unregisterReceiver(it) } }
-        statusReceiver = null
+        synchronized(receiverLock) {
+            statusReceiver?.let { runCatching { appContext.unregisterReceiver(it) } }
+            statusReceiver = null
+        }
     }
 
     private fun installViaSession(file: File): Boolean {
@@ -230,27 +239,31 @@ class AppUpdater(
     }
 
     private fun registerInstallReceiver() {
-        statusReceiver?.let { runCatching { appContext.unregisterReceiver(it) } }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context, intent: Intent) {
-                runCatching { appContext.unregisterReceiver(this) }
-                statusReceiver = null
-                val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                    IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)?.let { confirm ->
-                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        ctx.startActivity(confirm)
+        synchronized(receiverLock) {
+            statusReceiver?.let { runCatching { appContext.unregisterReceiver(it) } }
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context, intent: Intent) {
+                    synchronized(receiverLock) {
+                        runCatching { appContext.unregisterReceiver(this) }
+                        if (statusReceiver === this) statusReceiver = null
+                    }
+                    val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                    if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)?.let { confirm ->
+                            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            ctx.startActivity(confirm)
+                        }
                     }
                 }
             }
-        }
-        statusReceiver = receiver
-        val filter = IntentFilter("${appContext.packageName}.$INSTALL_STATUS_ACTION")
-        if (Build.VERSION.SDK_INT >= 33) {
-            appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            appContext.registerReceiver(receiver, filter)
+            statusReceiver = receiver
+            val filter = IntentFilter("${appContext.packageName}.$INSTALL_STATUS_ACTION")
+            if (Build.VERSION.SDK_INT >= 33) {
+                appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appContext.registerReceiver(receiver, filter)
+            }
         }
     }
 
@@ -314,6 +327,9 @@ internal suspend fun downloadPackage(
     target.delete()
 
     val url = release.url.toHttpUrlOrNull() ?: throw IOException("下载地址无效")
+    if (url.scheme != "https" && url.host != "127.0.0.1" && url.host != "localhost") {
+        throw IOException("仅允许通过 HTTPS 下载更新安装包")
+    }
     var meta = PartialMeta.read(metaFile)
     if (meta != null && !meta.matches(release)) {
         partial.delete()
@@ -347,9 +363,15 @@ internal suspend fun downloadPackage(
             }
             .build()
 
+        val call = client.newCall(request)
         val response = try {
-            client.newCall(request).execute()
+            currentCoroutineContext().ensureActive()
+            call.execute()
+        } catch (err: CancellationException) {
+            call.cancel()
+            throw err
         } catch (err: IOException) {
+            currentCoroutineContext().ensureActive()
             throw IOException("下载中断，已保留断点，稍后可继续", err)
         }
         response.use { resp ->
@@ -388,21 +410,27 @@ internal suspend fun downloadPackage(
                         var lastReported = if (total > 0L) (copied * 100L / total).toInt() else -1
                         if (total > 0L) onProgress(lastReported.coerceIn(0, 100))
 
-                        body.byteStream().use { input ->
-                            FileOutputStream(partial, resume).use { output ->
-                                val buf = ByteArray(64 * 1024)
-                                while (true) {
-                                    val read = input.read(buf)
-                                    if (read < 0) break
-                                    output.write(buf, 0, read)
-                                    copied += read
-                                    val pct = if (total > 0L) (copied * 100L / total).toInt().coerceIn(0, 100) else 0
-                                    if (pct != lastReported) {
-                                        lastReported = pct
-                                        onProgress(pct)
+                        try {
+                            body.byteStream().use { input ->
+                                FileOutputStream(partial, resume).use { output ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        currentCoroutineContext().ensureActive()
+                                        val read = input.read(buf)
+                                        if (read < 0) break
+                                        output.write(buf, 0, read)
+                                        copied += read
+                                        val pct = if (total > 0L) (copied * 100L / total).toInt().coerceIn(0, 100) else 0
+                                        if (pct != lastReported) {
+                                            lastReported = pct
+                                            onProgress(pct)
+                                        }
                                     }
                                 }
                             }
+                        } catch (err: CancellationException) {
+                            call.cancel()
+                            throw err
                         }
                         if (release.size > 0L && partial.length() < release.size) {
                             throw IOException("下载中断，已保留断点，稍后可继续")

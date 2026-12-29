@@ -18,6 +18,10 @@ object RaffleJson {
         .put("config", encodeConfig(state.config))
         .put("chanceEvents", JSONArray().apply { state.chanceEvents.forEach { put(encodeEvent(it)) } })
         .put("winRecords", JSONArray().apply { state.winRecords.forEach { put(encodeRecord(it)) } })
+        .apply {
+            if (state.recordsClearedBefore > 0L) put("recordsClearedBefore", state.recordsClearedBefore)
+            if (state.deletedRecordIds.isNotEmpty()) put("deletedRecordIds", JSONArray(state.deletedRecordIds.toList()))
+        }
 
     fun decodeState(raw: String): RaffleState = decodeState(JSONObject(raw))
 
@@ -27,20 +31,37 @@ object RaffleJson {
         val eventArr = json.optJSONArray("chanceEvents")
         if (eventArr != null) {
             for (i in 0 until eventArr.length()) {
-                eventArr.optJSONObject(i)?.let { events.add(decodeEvent(it)) }
+                eventArr.optJSONObject(i)?.let { obj ->
+                    val ev = decodeEvent(obj)
+                    if (ev.id.isNotBlank()) events.add(ev)
+                }
             }
         }
         val records = mutableListOf<WinRecord>()
         val recArr = json.optJSONArray("winRecords")
         if (recArr != null) {
             for (i in 0 until recArr.length()) {
-                recArr.optJSONObject(i)?.let { records.add(decodeRecord(it)) }
+                recArr.optJSONObject(i)?.let { obj ->
+                    val rec = decodeRecord(obj)
+                    if (rec.id.isNotBlank()) records.add(rec)
+                }
+            }
+        }
+        val clearedBefore = json.optLong("recordsClearedBefore", 0L).coerceAtLeast(0L)
+        val deletedIds = LinkedHashSet<String>()
+        val delArr = json.optJSONArray("deletedRecordIds")
+        if (delArr != null) {
+            for (i in 0 until delArr.length()) {
+                val id = delArr.optString(i, "")
+                if (id.isNotBlank()) deletedIds.add(id)
             }
         }
         return RaffleState(
             config = config,
             chanceEvents = events,
-            winRecords = records,
+            winRecords = records.filter { it.createdAt > clearedBefore && it.id !in deletedIds },
+            recordsClearedBefore = clearedBefore,
+            deletedRecordIds = deletedIds,
         )
     }
 
@@ -102,9 +123,7 @@ object RaffleJson {
 
     fun decodePrize(json: JSONObject): PrizeItem {
         val id = json.optString("id").ifBlank { "custom_${System.nanoTime()}" }
-        val rawIcon = json.optString("icon", "🎁")
-        // 兼容旧版本：部分安卓字体缺少 Unicode 13.0 的 🪙，自动迁移为通用的 💴
-        val icon = if (rawIcon == "🪙") "💴" else rawIcon
+        val icon = normalizeLegacyIcon(json.optString("icon", "🎁"))
         return PrizeItem(
             id = id,
             name = json.optString("name", "神秘奖励"),
@@ -155,7 +174,7 @@ object RaffleJson {
         prizeId = json.optString("prizeId"),
         prizeName = json.optString("prizeName"),
         shortName = json.optString("shortName").ifBlank { json.optString("prizeName").take(5) },
-        icon = json.optString("icon", "🎁"),
+        icon = normalizeLegacyIcon(json.optString("icon", "🎁")),
         moneyCents = json.optInt("moneyCents", 0).coerceAtLeast(0),
         tier = PrizeTier.fromName(json.optString("tier")),
         deviceId = json.optString("deviceId", ""),
@@ -163,6 +182,10 @@ object RaffleJson {
         redeemedAt = if (json.has("redeemedAt") && !json.isNull("redeemedAt")) json.optLong("redeemedAt") else null,
         moneySettledAt = if (json.has("moneySettledAt") && !json.isNull("moneySettledAt")) json.optLong("moneySettledAt") else null,
     )
+
+    /** 兼容旧版本：部分安卓字体缺少 Unicode 13.0 的 🪙，奖品配置与历史中奖记录统一迁移为 💴 */
+    private fun normalizeLegacyIcon(raw: String): String =
+        if (raw == "🪙") "💴" else raw
 
     fun encodeWebDav(account: WebDavAccount): JSONObject = JSONObject()
         .put("url", account.url)
