@@ -1,7 +1,13 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.application)
     alias(libs.plugins.composeCompiler)
 }
+
+val signingProperties = Properties()
+val signingFile = rootProject.file("signing/keystore.properties")
+if (signingFile.exists()) signingFile.inputStream().use(signingProperties::load)
 
 android {
     namespace = "com.starraffle.phone"
@@ -20,6 +26,20 @@ android {
 
     androidResources.localeFilters += "zh"
 
+    signingConfigs {
+        if (signingFile.exists()) {
+            create("release") {
+                storeFile = rootProject.file(requireNotNull(signingProperties.getProperty("storeFile")))
+                storePassword = requireNotNull(signingProperties.getProperty("storePassword"))
+                keyAlias = requireNotNull(signingProperties.getProperty("keyAlias"))
+                keyPassword = requireNotNull(signingProperties.getProperty("keyPassword"))
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         getByName("debug") {
             applicationIdSuffix = ".debug"
@@ -28,6 +48,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-phone.pro")
+            if (signingFile.exists()) signingConfig = signingConfigs.getByName("release")
         }
     }
 }
