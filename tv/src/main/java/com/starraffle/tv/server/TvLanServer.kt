@@ -24,6 +24,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.security.MessageDigest
 import java.security.SecureRandom
 
 data class PairRequest(
@@ -42,15 +43,19 @@ class TvLanServer(
     private val context: Context,
     private val store: RaffleStore,
     private val onPairRequest: (PairRequest) -> Unit,
+    private val onPairTimeout: (PairRequest) -> Unit,
     private val onMergeNotice: (MergeNotice) -> Unit,
     private val onWebDavReceived: () -> Unit,
 ) : NanoHTTPD(LanProtocol.DEFAULT_PORT) {
 
     private val prefs = context.getSharedPreferences("star_raffle_lan", Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val retryRunnable = Runnable { begin() }
     private var nsdListener: NsdManager.RegistrationListener? = null
     @Volatile
     private var started = false
+    @Volatile
+    private var destroyed = false
 
     val token: String = prefs.getString("token", null) ?: run {
         val alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
@@ -62,7 +67,8 @@ class TvLanServer(
 
     @Synchronized
     fun begin() {
-        if (started) return
+        if (started || destroyed) return
+        mainHandler.removeCallbacks(retryRunnable)
         runCatching { start(SOCKET_READ_TIMEOUT, false) }
             .onSuccess {
                 started = true
@@ -70,12 +76,14 @@ class TvLanServer(
             }
             .onFailure { err ->
                 Log.w(TAG, "LAN server start failed, retry in 2s", err)
-                mainHandler.postDelayed({ begin() }, 2000L)
+                if (!destroyed) mainHandler.postDelayed(retryRunnable, 2000L)
             }
     }
 
     @Synchronized
     fun shutdown() {
+        destroyed = true
+        mainHandler.removeCallbacks(retryRunnable)
         unregisterNsd()
         if (started) {
             runCatching { stop() }
@@ -130,7 +138,8 @@ class TvLanServer(
     private fun authorized(session: IHTTPSession): Boolean {
         val given = session.parameters["t"]?.firstOrNull()
             ?: session.headers[LanProtocol.HEADER_TOKEN.lowercase()]
-        return given != null && given == token
+            ?: return false
+        return MessageDigest.isEqual(given.toByteArray(Charsets.UTF_8), token.toByteArray(Charsets.UTF_8))
     }
 
     private fun infoPayload(): JSONObject = JSONObject()
@@ -156,8 +165,12 @@ class TvLanServer(
             .take(24)
         val req = PairRequest(phoneName)
         mainHandler.post { onPairRequest(req) }
-        val allowed = runBlocking { withTimeoutOrNull(PAIR_TIMEOUT_MS) { req.decision.await() } } == true
-        return if (allowed) {
+        val decision = runBlocking { withTimeoutOrNull(PAIR_TIMEOUT_MS) { req.decision.await() } }
+        if (decision == null) {
+            req.decision.complete(false)
+            mainHandler.post { onPairTimeout(req) }
+        }
+        return if (decision == true) {
             jsonResponse(
                 JSONObject()
                     .put("token", token)
@@ -188,7 +201,7 @@ class TvLanServer(
             onMergeNotice(
                 MergeNotice(
                     addedGrantCount = if (clear) 0 else delta,
-                    praiseNote = note.ifBlank { null },
+                    praiseNote = if (clear) "__CLEAR__" else note.ifBlank { null },
                     configUpdated = false,
                     redeemedCount = 0,
                 ),
@@ -275,11 +288,18 @@ class TvLanServer(
     private fun tvDeviceName(): String = Build.MODEL.ifBlank { "客厅电视" }
 
     private fun localIpv4(): String? = runCatching {
-        NetworkInterface.getNetworkInterfaces()?.toList()
+        val interfaces = NetworkInterface.getNetworkInterfaces()?.toList()
             ?.filter { it.isUp && !it.isLoopback }
-            ?.flatMap { it.inetAddresses.toList() }
-            ?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+            ?: return@runCatching null
+        val preferred = interfaces.filterNot { iface ->
+            val n = iface.name.lowercase()
+            n.startsWith("tun") || n.startsWith("tap") || n.startsWith("ppp") || n.startsWith("dummy") || n.startsWith("rmnet")
+        }
+        fun firstIpv4(list: List<NetworkInterface>): String? = list
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }
             ?.hostAddress
+        firstIpv4(preferred) ?: firstIpv4(interfaces)
     }.getOrNull()
 
     companion object {

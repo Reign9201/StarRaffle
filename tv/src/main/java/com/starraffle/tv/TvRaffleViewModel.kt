@@ -55,6 +55,7 @@ class TvRaffleController(
         context = context,
         store = store,
         onPairRequest = ::showPairRequest,
+        onPairTimeout = ::dismissPairIfMatch,
         onMergeNotice = ::handleRemoteMergeNotice,
         onWebDavReceived = {
             showBanner("📱 已接收手机发送的 WebDAV 账号，正在同步…")
@@ -106,12 +107,14 @@ class TvRaffleController(
     var winActions by mutableStateOf<List<WinAction>>(emptyList())
         private set
 
-    // 领奖记录墙
+    // 领奖记录墙（3×3 分页浏览）
     var historyPendingOnly by mutableStateOf(true)
         private set
     var historyFocusOnTabs by mutableStateOf(false)
         private set
     var historyTabFocus by mutableIntStateOf(0)
+        private set
+    var historyPage by mutableIntStateOf(0)
         private set
     var historyGridFocus by mutableIntStateOf(0)
         private set
@@ -126,6 +129,7 @@ class TvRaffleController(
         private set
     var lockError by mutableStateOf("")
         private set
+    private var pinResetJob: Job? = null
 
     // 家长设置
     var parentFocus by mutableIntStateOf(0)
@@ -187,6 +191,10 @@ class TvRaffleController(
         lanServer.begin()
         refreshQr()
         syncWebDavAsync(showFeedback = false)
+        if (updateStage == TvUpdateStage.NEED_PERMISSION && updater.canInstallPackages()) {
+            updateStage = TvUpdateStage.READY
+            updateMessage = "安装权限已开启，按 OK 立即安装"
+        }
         checkUpdateSilentlyIfDue()
     }
 
@@ -197,7 +205,11 @@ class TvRaffleController(
     fun onDestroy() {
         updateJob?.cancel()
         idleBulbJob?.cancel()
+        pinResetJob?.cancel()
+        activePairRequest?.decision?.complete(false)
+        activePairRequest = null
         lanServer.shutdown()
+        store.flushPendingSync()
         updater.release()
         sound.release()
     }
@@ -209,6 +221,19 @@ class TvRaffleController(
             ?: raffleState.winRecords
     fun filteredHistory(): List<WinRecord> =
         if (historyPendingOnly) visibleRecords().filter { !it.isRedeemed } else visibleRecords()
+
+    fun historyPageCount(): Int {
+        val total = filteredHistory().size
+        return if (total == 0) 1 else (total + HISTORY_PAGE_SIZE - 1) / HISTORY_PAGE_SIZE
+    }
+
+    fun currentHistoryPageItems(): List<WinRecord> {
+        val all = filteredHistory()
+        val maxPage = (historyPageCount() - 1).coerceAtLeast(0)
+        val safePage = historyPage.coerceIn(0, maxPage)
+        val start = safePage * HISTORY_PAGE_SIZE
+        return if (start < all.size) all.subList(start, minOf(start + HISTORY_PAGE_SIZE, all.size)) else emptyList()
+    }
 
     fun beginOkChargeIfEligible(): Boolean {
         if (spinning || overlay != null || homeFocus != HomeFocus.HUB) return false
@@ -449,42 +474,75 @@ class TvRaffleController(
     fun openHistory() {
         historyPendingOnly = true
         historyTabFocus = 0
-        val list = filteredHistory()
+        historyPage = 0
+        val list = currentHistoryPageItems()
         historyFocusOnTabs = list.isEmpty()
         historyGridFocus = 0
         overlay = TvOverlay.HISTORY
     }
 
     private fun handleHistoryKey(key: RemoteKey) {
-        val list = filteredHistory().take(9)
         if (key == RemoteKey.BACK) { overlay = null; return }
+        val totalPages = historyPageCount()
+        historyPage = historyPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+        val list = currentHistoryPageItems()
+        if (!historyFocusOnTabs && list.isNotEmpty()) {
+            historyGridFocus = historyGridFocus.coerceIn(0, list.lastIndex)
+        }
         if (historyFocusOnTabs) {
             when (key) {
                 RemoteKey.LEFT -> if (historyTabFocus > 0) {
-                    historyTabFocus = 0; historyPendingOnly = true; sound.playFocus()
+                    historyTabFocus = 0; historyPendingOnly = true; historyPage = 0; historyGridFocus = 0; sound.playFocus()
                 }
                 RemoteKey.RIGHT -> if (historyTabFocus < 1) {
-                    historyTabFocus = 1; historyPendingOnly = false; sound.playFocus()
+                    historyTabFocus = 1; historyPendingOnly = false; historyPage = 0; historyGridFocus = 0; sound.playFocus()
                 }
                 RemoteKey.DOWN -> if (filteredHistory().isNotEmpty()) {
                     historyFocusOnTabs = false; historyGridFocus = 0; sound.playFocus()
                 }
-                RemoteKey.OK -> historyPendingOnly = (historyTabFocus == 0)
+                RemoteKey.OK -> {
+                    historyPendingOnly = (historyTabFocus == 0)
+                    historyPage = 0
+                    historyGridFocus = 0
+                }
                 else -> Unit
             }
         } else {
             when (key) {
-                RemoteKey.LEFT -> if (historyGridFocus % 3 > 0) { historyGridFocus--; sound.playFocus() }
-                RemoteKey.RIGHT -> if (historyGridFocus % 3 < 2 && historyGridFocus + 1 < list.size) {
-                    historyGridFocus++; sound.playFocus()
+                RemoteKey.LEFT -> when {
+                    historyGridFocus % 3 > 0 -> { historyGridFocus--; sound.playFocus() }
+                    historyPage > 0 -> {
+                        historyPage--
+                        historyGridFocus = minOf(currentHistoryPageItems().lastIndex, (historyGridFocus / 3) * 3 + 2).coerceAtLeast(0)
+                        sound.playFocus()
+                    }
                 }
-                RemoteKey.UP -> if (historyGridFocus >= 3) {
-                    historyGridFocus -= 3; sound.playFocus()
-                } else {
-                    historyFocusOnTabs = true; sound.playFocus()
+                RemoteKey.RIGHT -> when {
+                    historyGridFocus % 3 < 2 && historyGridFocus + 1 < list.size -> { historyGridFocus++; sound.playFocus() }
+                    historyPage + 1 < totalPages -> {
+                        historyPage++
+                        historyGridFocus = minOf(currentHistoryPageItems().lastIndex, (historyGridFocus / 3) * 3).coerceAtLeast(0)
+                        sound.playFocus()
+                    }
                 }
-                RemoteKey.DOWN -> if (historyGridFocus + 3 < list.size) {
-                    historyGridFocus += 3; sound.playFocus()
+                RemoteKey.UP -> when {
+                    historyGridFocus >= 3 -> { historyGridFocus -= 3; sound.playFocus() }
+                    historyPage > 0 -> {
+                        historyPage--
+                        val prevItems = currentHistoryPageItems()
+                        historyGridFocus = minOf(prevItems.lastIndex, 6 + (historyGridFocus % 3)).coerceAtLeast(0)
+                        sound.playFocus()
+                    }
+                    else -> { historyFocusOnTabs = true; sound.playFocus() }
+                }
+                RemoteKey.DOWN -> when {
+                    historyGridFocus + 3 < list.size -> { historyGridFocus += 3; sound.playFocus() }
+                    historyPage + 1 < totalPages -> {
+                        historyPage++
+                        val nextItems = currentHistoryPageItems()
+                        historyGridFocus = minOf(nextItems.lastIndex, historyGridFocus % 3).coerceAtLeast(0)
+                        sound.playFocus()
+                    }
                 }
                 RemoteKey.OK -> {
                     val rec = list.getOrNull(historyGridFocus) ?: return
@@ -502,6 +560,7 @@ class TvRaffleController(
     }
 
     private fun openLock(purpose: LockPurpose, redeemId: String? = null) {
+        pinResetJob?.cancel()
         lockPurpose = purpose
         pendingRedeemRecordId = redeemId
         pinInput = ""
@@ -513,6 +572,7 @@ class TvRaffleController(
     private fun handleLockKey(key: RemoteKey) {
         when (key) {
             RemoteKey.BACK -> {
+                pinResetJob?.cancel()
                 if (pinInput.isNotEmpty()) {
                     pinInput = pinInput.dropLast(1)
                     lockError = ""
@@ -528,9 +588,10 @@ class TvRaffleController(
             RemoteKey.OK -> {
                 when (pinPadFocus) {
                     in 0..8 -> appendPinDigit((pinPadFocus + 1).toString())
-                    9 -> { pinInput = ""; lockError = ""; sound.playFocus() }
+                    9 -> { pinResetJob?.cancel(); pinInput = ""; lockError = ""; sound.playFocus() }
                     10 -> appendPinDigit("0")
                     11 -> {
+                        pinResetJob?.cancel()
                         if (pinInput.isNotEmpty()) pinInput = pinInput.dropLast(1)
                         lockError = ""
                         sound.playFocus()
@@ -543,6 +604,7 @@ class TvRaffleController(
 
     private fun appendPinDigit(digit: String) {
         if (pinInput.length >= 4) return
+        pinResetJob?.cancel()
         sound.playFocus()
         lockError = ""
         val next = pinInput + digit
@@ -553,7 +615,7 @@ class TvRaffleController(
                 onLockPassed()
             } else {
                 lockError = "密码不对，请重新输入"
-                scope.launch {
+                pinResetJob = scope.launch {
                     delay(260)
                     pinInput = ""
                 }
@@ -577,7 +639,12 @@ class TvRaffleController(
         }
     }
 
-    data class ParentSettingRow(val label: String, val value: String, val onTrigger: () -> Unit)
+    data class ParentSettingRow(
+        val label: String,
+        val value: String,
+        val onLeftRight: ((Int) -> Unit)? = null,
+        val onTrigger: () -> Unit,
+    )
 
     fun parentRows(): List<ParentSettingRow> {
         val cfg = raffleState.config
@@ -593,22 +660,51 @@ class TvRaffleController(
                 showBanner("已增加 3 次抽奖机会")
                 syncWebDavAsync(false)
             },
-            ParentSettingRow("不限次数模式", if (cfg.unlimitedChances) "已开启" else "已关闭") {
+            ParentSettingRow(
+                label = "不限次数模式",
+                value = if (cfg.unlimitedChances) "已开启" else "已关闭",
+                onLeftRight = {
+                    store.updateConfig { it.copy(unlimitedChances = !it.unlimitedChances) }
+                    syncWebDavAsync(false)
+                },
+            ) {
                 store.updateConfig { it.copy(unlimitedChances = !it.unlimitedChances) }
                 syncWebDavAsync(false)
             },
-            ParentSettingRow("每日自动发放次数", "${cfg.dailyAutoChances} 次 / 天") {
+            ParentSettingRow(
+                label = "每日自动发放次数",
+                value = "${cfg.dailyAutoChances} 次 / 天",
+                onLeftRight = { delta ->
+                    store.updateConfig { it.copy(dailyAutoChances = (it.dailyAutoChances + delta + 6) % 6) }
+                    syncWebDavAsync(false)
+                },
+            ) {
                 store.updateConfig { it.copy(dailyAutoChances = (it.dailyAutoChances + 1) % 6) }
                 syncWebDavAsync(false)
             },
-            ParentSettingRow("中奖概率模式", if (cfg.equalProbability) "完全均等" else "默认阶梯（大奖低概率）") {
+            ParentSettingRow(
+                label = "中奖概率模式",
+                value = if (cfg.equalProbability) "完全均等" else "默认阶梯（大奖低概率）",
+                onLeftRight = {
+                    store.updateConfig { it.copy(equalProbability = !it.equalProbability) }
+                    syncWebDavAsync(false)
+                },
+            ) {
                 store.updateConfig { it.copy(equalProbability = !it.equalProbability) }
                 syncWebDavAsync(false)
             },
-            ParentSettingRow("长按 OK 蓄力抽奖", if (cfg.chargeSpinEnabled) "已开启" else "已关闭") {
+            ParentSettingRow(
+                label = "长按 OK 蓄力抽奖",
+                value = if (cfg.chargeSpinEnabled) "已开启" else "已关闭",
+                onLeftRight = { store.updateConfig { it.copy(chargeSpinEnabled = !it.chargeSpinEnabled) } },
+            ) {
                 store.updateConfig { it.copy(chargeSpinEnabled = !it.chargeSpinEnabled) }
             },
-            ParentSettingRow("转盘与中奖音效", if (cfg.soundEnabled) "已开启" else "已静音") {
+            ParentSettingRow(
+                label = "转盘与中奖音效",
+                value = if (cfg.soundEnabled) "已开启" else "已静音",
+                onLeftRight = { store.updateConfig { it.copy(soundEnabled = !it.soundEnabled) } },
+            ) {
                 store.updateConfig { it.copy(soundEnabled = !it.soundEnabled) }
             },
             ParentSettingRow(
@@ -753,7 +849,11 @@ class TvRaffleController(
                         overlay = TvOverlay.PARENT
                     }
                 }
-                TvUpdateStage.CHECKING, TvUpdateStage.DOWNLOADING -> Unit
+                TvUpdateStage.CHECKING, TvUpdateStage.DOWNLOADING -> {
+                    updateJob?.cancel()
+                    showBanner("已暂停更新，断点已保留")
+                    overlay = TvOverlay.PARENT
+                }
             }
             else -> Unit
         }
@@ -765,15 +865,28 @@ class TvRaffleController(
             RemoteKey.BACK -> overlay = null
             RemoteKey.UP -> if (parentFocus > 0) { parentFocus--; sound.playFocus() }
             RemoteKey.DOWN -> if (parentFocus < rows.lastIndex) { parentFocus++; sound.playFocus() }
-            RemoteKey.OK, RemoteKey.LEFT, RemoteKey.RIGHT -> rows.getOrNull(parentFocus)?.onTrigger?.invoke()
+            RemoteKey.OK -> {
+                rows.getOrNull(parentFocus)?.onTrigger?.invoke()
+                sound.playFocus()
+            }
+            RemoteKey.LEFT -> rows.getOrNull(parentFocus)?.onLeftRight?.let { it(-1); sound.playFocus() }
+            RemoteKey.RIGHT -> rows.getOrNull(parentFocus)?.onLeftRight?.let { it(1); sound.playFocus() }
             else -> Unit
         }
     }
 
     private fun showPairRequest(request: PairRequest) {
+        activePairRequest?.decision?.complete(false)
         activePairRequest = request
         pairFocusAllow = true
         overlay = TvOverlay.PAIR
+    }
+
+    private fun dismissPairIfMatch(request: PairRequest) {
+        if (activePairRequest === request) {
+            activePairRequest = null
+            if (overlay == TvOverlay.PAIR) overlay = null
+        }
     }
 
     private fun handlePairKey(key: RemoteKey) {
@@ -797,6 +910,7 @@ class TvRaffleController(
 
     private fun handleRemoteMergeNotice(notice: MergeNotice) {
         when {
+            notice.praiseNote == "__CLEAR__" -> showBanner("📱 家长已清空今日剩余抽奖次数")
             notice.addedGrantCount > 0 -> {
                 val praise = notice.praiseNote?.takeIf { it.isNotBlank() }
                 val text = if (praise != null) {
@@ -839,5 +953,9 @@ class TvRaffleController(
             delay(3200)
             bannerMessage = null
         }
+    }
+
+    companion object {
+        private const val HISTORY_PAGE_SIZE = 9
     }
 }

@@ -50,7 +50,14 @@ const token = new URLSearchParams(location.search).get('t') || '';
 let tab = 'quick';
 let serverData = null;
 let selectedNote = '认真写完作业';
+let draggingSlider = false;
 const NOTES = ['认真写完作业', '主动收拾玩具', '早睡表现棒', '认真练字读书'];
+
+function esc(str) {
+  return String(str ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
 
 async function api(path, body) {
   const opt = { headers: { 'X-StarRaffle-Token': token, 'Content-Type': 'application/json' } };
@@ -59,17 +66,28 @@ async function api(path, body) {
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
-function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2000); }
+async function runAction(fn) {
+  try { await fn(); } catch (e) { toast(e && e.message ? e.message : '操作失败，请检查网络'); }
+}
+function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2200); }
 function yuan(c){ if(!c) return '0'; const w=Math.floor(c/100), r=c%100; return r===0?''+w:(r%10===0?w+'.'+(r/10):w+'.'+String(r).padStart(2,'0')); }
 
-async function refresh(){
+function isEditingControl() {
+  const el = document.activeElement;
+  return draggingSlider || (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'));
+}
+
+async function refresh(force){
+  if (!force && isEditingControl()) return;
   try {
     serverData = await api('/api/state');
     document.getElementById('conn').textContent = '已连 ' + (serverData.deviceName || '电视');
-    render();
+    if (force || !isEditingControl()) render();
   } catch (e) {
     document.getElementById('conn').textContent = '连接失败';
-    document.getElementById('app').innerHTML = '<div class="card">连接失败，请重新扫电视上的二维码。</div>';
+    if (!serverData) {
+      document.getElementById('app').innerHTML = '<div class="card">连接失败，请重新扫电视上的二维码。</div>';
+    }
   }
 }
 
@@ -83,8 +101,8 @@ function render(){
         <div class="muted">当前电视剩余抽奖机会</div>
         <div class="big">${cfg.unlimitedChances ? '∞ 无限次' : serverData.remainingChances + ' 次'}</div>
         <div class="muted">附带一句表扬语（会在电视大屏弹出）</div>
-        <div class="row">${NOTES.map(n=>`<button class="tag-btn ${selectedNote===n?'on':''}" data-note="${n}">${n}</button>`).join('')}</div>
-        <input type="text" id="note-in" value="${selectedNote}" placeholder="自定义表扬语">
+        <div class="row">${NOTES.map(n=>`<button class="tag-btn ${selectedNote===n?'on':''}" data-note="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+        <input type="text" id="note-in" maxlength="24" value="${esc(selectedNote)}" placeholder="自定义表扬语">
         <div class="row">
           <button class="b-primary" id="add1">+1 次机会</button>
           <button class="b-dark" id="add3">+3 次机会</button>
@@ -100,13 +118,13 @@ function render(){
     `;
     app.querySelectorAll('[data-note]').forEach(b=>b.onclick=()=>{ selectedNote=b.dataset.note; render(); });
     const noteEl = document.getElementById('note-in');
-    noteEl.oninput = () => selectedNote = noteEl.value;
-    document.getElementById('add1').onclick = async()=>{ serverData = await api('/api/grant',{delta:1,note:selectedNote}); toast('已发 +1 次'); render(); };
-    document.getElementById('add3').onclick = async()=>{ serverData = await api('/api/grant',{delta:3,note:selectedNote}); toast('已发 +3 次'); render(); };
-    document.getElementById('clear0').onclick = async()=>{ serverData = await api('/api/grant',{clear:true}); toast('已清零'); render(); };
-    document.getElementById('tog-unlim').onclick = async()=>{ cfg.unlimitedChances=!cfg.unlimitedChances; serverData = await api('/api/config', cfg); render(); };
-    document.getElementById('tog-eq').onclick = async()=>{ cfg.equalProbability=!cfg.equalProbability; serverData = await api('/api/config', cfg); render(); };
-    document.getElementById('tog-snd').onclick = async()=>{ cfg.soundEnabled=!cfg.soundEnabled; serverData = await api('/api/config', cfg); render(); };
+    noteEl.oninput = () => selectedNote = noteEl.value.slice(0, 24);
+    document.getElementById('add1').onclick = () => runAction(async()=>{ serverData = await api('/api/grant',{delta:1,note:selectedNote}); toast('已发 +1 次'); render(); });
+    document.getElementById('add3').onclick = () => runAction(async()=>{ serverData = await api('/api/grant',{delta:3,note:selectedNote}); toast('已发 +3 次'); render(); });
+    document.getElementById('clear0').onclick = () => runAction(async()=>{ if(!confirm('确定清空孩子剩余的抽奖次数吗？')) return; serverData = await api('/api/grant',{clear:true}); toast('已清零'); render(); });
+    document.getElementById('tog-unlim').onclick = () => runAction(async()=>{ cfg.unlimitedChances=!cfg.unlimitedChances; serverData = await api('/api/config', cfg); render(); });
+    document.getElementById('tog-eq').onclick = () => runAction(async()=>{ cfg.equalProbability=!cfg.equalProbability; serverData = await api('/api/config', cfg); render(); });
+    document.getElementById('tog-snd').onclick = () => runAction(async()=>{ cfg.soundEnabled=!cfg.soundEnabled; serverData = await api('/api/config', cfg); render(); });
   } else if (tab === 'ledger') {
     const recs = st.winRecords || [];
     app.innerHTML = `
@@ -118,13 +136,13 @@ function render(){
         <div style="font-weight:800;margin-bottom:6px">中奖记录（${recs.length}）</div>
         ${recs.length ? recs.map(r=>`
           <div class="item">
-            <div><div style="font-weight:800">${r.icon} ${r.prizeName}</div><div class="muted">${new Date(r.createdAt).toLocaleString()}</div></div>
-            ${r.redeemedAt ? '<span class="muted">✓ 已兑现</span>' : `<button class="b-primary" style="flex:none;padding:7px 12px;font-size:13px" data-redeem="${r.id}">标为已兑现</button>`}
+            <div><div style="font-weight:800">${esc(r.icon)} ${esc(r.prizeName)}</div><div class="muted">中奖 ${esc(new Date(r.createdAt).toLocaleString())}${r.redeemedAt ? ' · 核销 ' + esc(new Date(r.redeemedAt).toLocaleString()) : ''}</div></div>
+            ${r.redeemedAt ? '<span class="muted">✓ 已兑现</span>' : `<button class="b-primary" style="flex:none;padding:7px 12px;font-size:13px" data-redeem="${esc(r.id)}" data-name="${esc(r.prizeName)}">标为已兑现</button>`}
           </div>`).join('') : '<div class="muted" style="padding:16px 0;text-align:center">还没有中奖记录</div>'}
       </div>
     `;
-    document.getElementById('settle-btn').onclick = async()=>{ serverData = await api('/api/settle',{}); toast('零花钱已结账'); render(); };
-    app.querySelectorAll('[data-redeem]').forEach(b=>b.onclick=async()=>{ serverData = await api('/api/redeem',{recordId:b.dataset.redeem}); toast('已核销'); render(); });
+    document.getElementById('settle-btn').onclick = () => runAction(async()=>{ if(serverData.unsettledMoneyCents>0 && !confirm('确认将全部未结零花钱标为已结账？')) return; serverData = await api('/api/settle',{}); toast('零花钱已结账'); render(); });
+    app.querySelectorAll('[data-redeem]').forEach(b=>b.onclick=() => runAction(async()=>{ if(!confirm('确认已兑现「' + (b.dataset.name || '此奖励') + '」？')) return; serverData = await api('/api/redeem',{recordId:b.dataset.redeem}); toast('已核销'); render(); }));
   } else {
     const list = cfg.prizes || [];
     const active = list.filter(p=>p.enabled);
@@ -133,25 +151,42 @@ function render(){
       <div class="muted" style="margin-bottom:8px">拖动滑块调千分制权重，松手立即同步到电视</div>
       ${list.map((p,idx)=>{
         const pct = p.enabled ? ((cfg.equalProbability?1:p.weight)*100/total).toFixed(1) : '0.0';
+        const maxW = Math.max(300, p.weight || 1);
         return `<div style="padding:10px 0;border-bottom:1px solid #F0F1F8">
           <div style="display:flex;justify-content:space-between;align-items:center;font-weight:800">
-            <label><input type="checkbox" ${p.enabled?'checked':''} data-en="${idx}"> ${p.icon} ${p.name}</label>
-            <span style="color:#FF5C77">${pct}%</span>
+            <label><input type="checkbox" ${p.enabled?'checked':''} data-en="${idx}"> ${esc(p.icon)} ${esc(p.name)}</label>
+            <span style="color:#FF5C77" data-pct="${idx}">${pct}%</span>
           </div>
-          <div class="slider-row"><span>权重 ${p.weight}</span><input type="range" min="1" max="300" value="${p.weight}" data-w="${idx}"></div>
+          <div class="slider-row"><span data-wl="${idx}">权重 ${p.weight}</span><input type="range" min="1" max="${maxW}" value="${p.weight}" data-w="${idx}"></div>
         </div>`;
       }).join('')}
     </div>`;
-    app.querySelectorAll('[data-en]').forEach(cb=>cb.onchange=async()=>{
+    app.querySelectorAll('[data-en]').forEach(cb=>cb.onchange=() => runAction(async()=>{
       const idx = Number(cb.dataset.en);
       if(!cb.checked && list.filter(x=>x.enabled).length<=4){ cb.checked=true; toast('至少保留 4 个奖品'); return; }
       list[idx].enabled = cb.checked;
       serverData = await api('/api/config', cfg); render();
-    });
-    app.querySelectorAll('[data-w]').forEach(sl=>sl.onchange=async()=>{
-      list[Number(sl.dataset.w)].weight = Number(sl.value);
-      cfg.equalProbability = false;
-      serverData = await api('/api/config', cfg); toast('概率已同步到电视'); render();
+    }));
+    app.querySelectorAll('[data-w]').forEach(sl=>{
+      sl.onpointerdown = () => { draggingSlider = true; };
+      sl.ontouchstart = () => { draggingSlider = true; };
+      sl.oninput = () => {
+        const idx = Number(sl.dataset.w);
+        list[idx].weight = Number(sl.value);
+        const wl = app.querySelector(`[data-wl="${idx}"]`);
+        if (wl) wl.textContent = '权重 ' + sl.value;
+        const tot = list.filter(x=>x.enabled).reduce((s,x)=>s+Math.max(1,x.weight),0) || 1;
+        list.forEach((x,i)=>{
+          const pEl = app.querySelector(`[data-pct="${i}"]`);
+          if (pEl) pEl.textContent = x.enabled ? (Math.max(1,x.weight)*100/tot).toFixed(1) + '%' : '0.0%';
+        });
+      };
+      sl.onchange = () => runAction(async()=>{
+        draggingSlider = false;
+        list[Number(sl.dataset.w)].weight = Number(sl.value);
+        cfg.equalProbability = false;
+        serverData = await api('/api/config', cfg); toast('概率已同步到电视'); render();
+      });
     });
   }
 }
@@ -159,10 +194,10 @@ function render(){
 document.querySelectorAll('.tab').forEach(el=>el.onclick=()=>{
   tab = el.dataset.tab;
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active', t===el));
-  render();
+  if (serverData) render();
 });
-refresh();
-setInterval(refresh, 5000);
+refresh(true);
+setInterval(() => refresh(false), 5000);
 </script>
 </body>
 </html>

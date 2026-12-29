@@ -32,30 +32,31 @@ class TvSoundEngine(context: Context) {
         )
         .build()
 
-    private var tickAId = 0
-    private var tickBId = 0
+    @Volatile private var tickAId = 0
+    @Volatile private var tickBId = 0
     private var tickToggle = false
-    private var spinStartId = 0
-    private var chargeNoteId = 0
-    private var focusId = 0
-    private var winId = 0
-    private var jackpotId = 0
+    @Volatile private var spinStartId = 0
+    @Volatile private var chargeNoteId = 0
+    @Volatile private var focusId = 0
+    @Volatile private var winId = 0
+    @Volatile private var jackpotId = 0
+    @Volatile private var released = false
 
     @Volatile
     var enabled: Boolean = true
 
     init {
-        Thread {
+        Thread({
             runCatching {
-                tickAId = loadWav("tick_a.wav", synthWoodPegTick(baseFreq = 920.0))
-                tickBId = loadWav("tick_b.wav", synthWoodPegTick(baseFreq = 985.0))
-                spinStartId = loadWav("spin_start.wav", synthHarpWhoosh())
-                chargeNoteId = loadWav("charge_note.wav", synthMarimbaNote(523.25))
-                focusId = loadWav("focus_tap.wav", synthSoftFocusTap())
-                winId = loadWav("win_celesta.wav", synthCelestaWin())
-                jackpotId = loadWav("jackpot_fanfare.wav", synthJackpotFanfare())
+                tickAId = loadWav("tick_a.wav") { synthWoodPegTick(baseFreq = 920.0) }
+                tickBId = loadWav("tick_b.wav") { synthWoodPegTick(baseFreq = 985.0) }
+                spinStartId = loadWav("spin_start.wav") { synthHarpWhoosh() }
+                chargeNoteId = loadWav("charge_note.wav") { synthMarimbaNote(523.25) }
+                focusId = loadWav("focus_tap.wav") { synthSoftFocusTap() }
+                winId = loadWav("win_celesta.wav") { synthCelestaWin() }
+                jackpotId = loadWav("jackpot_fanfare.wav") { synthJackpotFanfare() }
             }
-        }.start()
+        }, "starraffle-sfx-init").apply { isDaemon = true }.start()
     }
 
     fun playTick(speedRatio: Float = 0.5f) {
@@ -94,12 +95,17 @@ class TvSoundEngine(context: Context) {
     }
 
     fun release() {
-        pool.release()
+        released = true
+        runCatching { pool.release() }
     }
 
-    private fun loadWav(name: String, pcm: ShortArray): Int {
+    private fun loadWav(name: String, synth: () -> ShortArray): Int {
+        if (released) return 0
         val file = File(cacheDir, name)
-        writeWav(file, pcm, SAMPLE_RATE)
+        if (!file.isFile || file.length() <= 44L) {
+            writeWav(file, synth(), SAMPLE_RATE)
+        }
+        if (released) return 0
         return pool.load(file.absolutePath, 1)
     }
 

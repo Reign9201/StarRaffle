@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -228,7 +231,9 @@ private fun ConfettiCanvas(isBig: Boolean) {
 fun HistoryOverlay(controller: TvRaffleController) {
     val all = controller.raffleState.winRecords
     val pendingCount = all.count { !it.isRedeemed }
-    val shown = controller.filteredHistory().take(9)
+    val shown = controller.currentHistoryPageItems()
+    val totalPages = controller.historyPageCount()
+    val curPage = (controller.historyPage + 1).coerceIn(1, totalPages)
 
     Box(
         modifier = Modifier
@@ -320,9 +325,14 @@ fun HistoryOverlay(controller: TvRaffleController) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
+                                            verticalAlignment = Alignment.Bottom,
                                         ) {
-                                            BasicText(formatTimeShort(item.createdAt), style = tvText(10.sp, TvPalette.Muted))
+                                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                BasicText("中奖 ${formatTimeShort(item.createdAt)}", style = tvText(9.5.sp, TvPalette.Muted))
+                                                item.redeemedAt?.let { rt ->
+                                                    BasicText("核销 ${formatTimeShort(rt)}", style = tvText(9.5.sp, TvPalette.MintText, FontWeight.SemiBold))
+                                                }
+                                            }
                                             StatusBadge(redeemed = item.isRedeemed)
                                         }
                                     }
@@ -338,7 +348,8 @@ fun HistoryOverlay(controller: TvRaffleController) {
             Spacer(Modifier.height(10.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 BasicText("选中「待兑现」奖励按 OK，家长验证后可盖章核销", style = tvText(11.sp, TvPalette.Muted, FontWeight.Normal))
-                BasicText("按返回键回到转盘", style = tvText(11.sp, TvPalette.Muted, FontWeight.Normal))
+                val pageHint = if (totalPages > 1) "第 $curPage / $totalPages 页 · 方向键翻页 · 返回键退出" else "按返回键回到转盘"
+                BasicText(pageHint, style = tvText(11.sp, TvPalette.Gold, FontWeight.Medium))
             }
         }
     }
@@ -495,19 +506,24 @@ fun ParentSettingsOverlay(controller: TvRaffleController) {
                     .fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                // 左列：遥控器快捷设置
-                Column(
+                // 左列：遥控器快捷设置（可滚动列表，始终保持舒适行高并跟随焦点自动滚动）
+                val listState = rememberLazyListState()
+                LaunchedEffect(controller.parentFocus) {
+                    listState.animateScrollToItem(controller.parentFocus.coerceIn(0, rows.lastIndex.coerceAtLeast(0)))
+                }
+                LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .weight(1.15f)
                         .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    rows.forEachIndexed { idx, row ->
+                    itemsIndexed(rows) { idx, row ->
                         val focused = controller.parentFocus == idx
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f)
+                                .height(42.dp)
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(if (focused) Color(0x30FFC845) else TvPalette.PanelSoft)
                                 .border(

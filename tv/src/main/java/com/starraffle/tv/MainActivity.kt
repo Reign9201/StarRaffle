@@ -54,8 +54,17 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        okPressed = false
         controller.onStop()
         super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && okPressed) {
+            okPressed = false
+            controller.onStop()
+        }
     }
 
     override fun onDestroy() {

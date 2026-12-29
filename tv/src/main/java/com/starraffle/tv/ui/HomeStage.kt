@@ -263,9 +263,14 @@ fun TvRaffleRoot(controller: TvRaffleController) {
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            val recTime = rec.redeemedAt?.let { rt ->
+                                                "中奖 ${formatTimeShort(rec.createdAt)} · 核销 ${formatTimeShort(rt)}"
+                                            } ?: "中奖 ${formatTimeShort(rec.createdAt)}"
                                             BasicText(
-                                                text = formatTimeShort(rec.createdAt),
-                                                style = tvText(10.sp, TvPalette.Muted, FontWeight.Normal),
+                                                text = recTime,
+                                                style = tvText(9.5.sp, TvPalette.Muted, FontWeight.Normal),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         StatusBadge(redeemed = rec.isRedeemed)
