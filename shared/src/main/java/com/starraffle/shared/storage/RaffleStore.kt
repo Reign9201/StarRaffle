@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 
 data class SpinCommitResult(
@@ -37,6 +38,7 @@ data class MergeNotice(
 class RaffleStore(context: Context, private val devicePrefix: String) {
     private val appContext = context.applicationContext
     private val stateFile = File(appContext.filesDir, "star_raffle_state.json")
+    private val backupFile = File(appContext.filesDir, "star_raffle_state.bak")
     private val prefs = appContext.getSharedPreferences("star_raffle_meta", Context.MODE_PRIVATE)
     private val lock = Any()
 
@@ -220,14 +222,25 @@ class RaffleStore(context: Context, private val devicePrefix: String) {
     }
 
     private fun loadInitial(): RaffleState {
-        val loaded = runCatching {
-            if (stateFile.exists()) RaffleJson.decodeState(stateFile.readText()) else RaffleState()
-        }.getOrDefault(RaffleState())
-        val withDaily = RaffleEngine.ensureDailyGrant(loaded, deviceId)
+        val loaded = readValidState(stateFile)
+            ?: readValidState(backupFile)
+            ?: RaffleState()
+        // 若用户从未手动编辑过默认奖品（updatedAt == 1L），覆盖升级时平滑刷新为最新默认 12 格
+        val migrated = if (loaded.config.updatedAt <= 1L && loaded.config.prizes.any { it.id == "sticker" }) {
+            loaded.copy(config = loaded.config.copy(prizes = com.starraffle.shared.model.DefaultPrizes.list))
+        } else {
+            loaded
+        }
+        val withDaily = RaffleEngine.ensureDailyGrant(migrated, deviceId)
         if (!stateFile.exists() || withDaily != loaded) {
             runCatching { writeAtomically(withDaily) }
         }
         return withDaily
+    }
+
+    private fun readValidState(file: File): RaffleState? {
+        if (!file.isFile || file.length() == 0L) return null
+        return runCatching { RaffleJson.decodeState(file.readText(Charsets.UTF_8)) }.getOrNull()
     }
 
     private fun persistAndEmit(next: RaffleState) {
@@ -235,12 +248,30 @@ class RaffleStore(context: Context, private val devicePrefix: String) {
         _state.value = next
     }
 
+    /**
+     * 抗断电原子写入：
+     * 1. 先把上一份确认完好的主文件备份到 `.bak` 并刷盘；
+     * 2. 把新内容写入 `.tmp` 并调用 `fd.sync()` 强制落盘到闪存（避免电视直接拔电源丢缓存）；
+     * 3. 通过原子 `renameTo` 替换主文件。
+     */
     private fun writeAtomically(next: RaffleState) {
+        val bytes = RaffleJson.encodeState(next).toString().toByteArray(Charsets.UTF_8)
+        if (stateFile.isFile && stateFile.length() > 0L) {
+            runCatching { writeAndSync(backupFile, stateFile.readBytes()) }
+        }
         val tmp = File(appContext.filesDir, "star_raffle_state.tmp")
-        tmp.writeText(RaffleJson.encodeState(next).toString())
+        writeAndSync(tmp, bytes)
         if (!tmp.renameTo(stateFile)) {
-            stateFile.writeText(RaffleJson.encodeState(next).toString())
+            writeAndSync(stateFile, bytes)
             tmp.delete()
+        }
+    }
+
+    private fun writeAndSync(file: File, bytes: ByteArray) {
+        FileOutputStream(file).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+            fos.fd.sync()
         }
     }
 }

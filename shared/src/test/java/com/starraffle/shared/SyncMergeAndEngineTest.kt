@@ -28,10 +28,13 @@ class SyncMergeAndEngineTest {
         assertTrue(byId.getValue("p1").weight > byId.getValue("p2").weight)
         assertTrue(byId.getValue("p2").weight > byId.getValue("p5").weight)
         assertTrue(byId.getValue("p5").weight > byId.getValue("p10").weight)
-        // 零食 > 看电视20分 > 贴纸/小文具 > 5元 > 游戏30分 > 10元 > 肯德基
-        assertTrue(byId.getValue("snack").weight > byId.getValue("tv20").weight)
-        assertTrue(byId.getValue("tv20").weight > byId.getValue("sticker").weight)
-        assertTrue(byId.getValue("sticker").weight > byId.getValue("p5").weight)
+        // 娱乐时间严格递减：电视10分 > 电视15分 > 电视20分 > 游戏30分
+        assertTrue(byId.getValue("tv10").weight > byId.getValue("tv15").weight)
+        assertTrue(byId.getValue("tv15").weight > byId.getValue("tv20").weight)
+        assertTrue(byId.getValue("tv20").weight > byId.getValue("game30").weight)
+        // 零食 > 电视15分 > 电视20分 > 5元 > 游戏30分 > 10元 > 肯德基
+        assertTrue(byId.getValue("snack").weight > byId.getValue("tv15").weight)
+        assertTrue(byId.getValue("tv20").weight > byId.getValue("p5").weight)
         assertTrue(byId.getValue("p5").weight > byId.getValue("game30").weight)
         assertTrue(byId.getValue("game30").weight > byId.getValue("p10").weight)
         assertTrue(byId.getValue("p10").weight > byId.getValue("kfc").weight)
